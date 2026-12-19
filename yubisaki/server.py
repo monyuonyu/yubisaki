@@ -1,0 +1,163 @@
+"""MCP サーバー（stdio、1行に1つの JSON-RPC）。公式 SDK は pydantic（中に dll）を含むので使わない。"""
+from __future__ import annotations
+
+import json
+import sys
+import traceback
+
+from . import __version__
+from .session import Session, ToolError, image_b64
+
+PROTOCOL = "2025-06-18"
+
+INSTRUCTIONS = """yubisaki は Windows の画面を操作する道具です。進め方:
+1. windows で窓の一覧を見る（w1, w2 … の id が付く）。
+2. observe で部品の木を読む。各行の先頭の数字が部品の番号（ref）。行頭の + は前回から増えた部品、~ は変わった部品。
+   UIA で読めないアプリ（ゲーム・キャンバスなど）は image=true で画像を見て、座標で指定する。
+3. act で最大 12 手をまとめて実行する。既定は試し（live=false）で、何が起きるかと確認が要るかだけを返す。
+   本当に動かすときは live=true。押すのはなるべく ref で（UIA で押すので、ポインタを動かさず速い）。
+   expect を付けると、その手の後に期待した文字が出るまで待って確かめる。
+4. 送信・削除・支払いなどの危ない手は、画面にご本人への確認の窓が出る。許可されなければ止まる。
+   パスワードの欄・端末の窓・管理者の窓には入力しない。ご本人がキーやマウスに触ると、その場で止まる。
+   Esc 2 回で停止し、再開には resume（ご本人の確認）が要る。
+返事・説明は日本語で。"""
+
+STEP = {
+    "type": "object",
+    "properties": {
+        "op": {"type": "string", "enum": ["click", "double_click", "right_click", "invoke", "toggle", "select",
+                                          "expand", "focus", "set_value", "type", "key", "scroll", "wait"],
+               "description": "click は ref の部品を UIA で押す（押せなければマウス）。set_value は入力欄に値を直接入れる"
+                              "（IME を通らず速い）。type はキーボードとして文字を打つ。key は 'ctrl+s' 'enter' 'alt+f4' など。"},
+        "ref": {"type": "integer", "description": "observe の部品の番号"},
+        "x": {"type": "integer"}, "y": {"type": "integer"},
+        "coords": {"type": "string", "enum": ["image", "screen"], "description": "x,y の基準。既定は直前の画像の px"},
+        "mouse": {"type": "boolean", "description": "click で UIA を使わず、必ずマウスで押す"},
+        "text": {"type": "string"}, "key": {"type": "string"},
+        "amount": {"type": "integer", "description": "scroll の段数（正で下）"},
+        "horizontal": {"type": "boolean"},
+        "ms": {"type": "integer", "description": "wait の長さ（最大 5000）"},
+        "note": {"type": "string", "description": "この手で何をするか（確認の窓に出る。危ない手なら正直に書く）"},
+        "expect": {"type": "object", "properties": {
+            "text": {"type": "string", "description": "この文字が部品の木に出るまで待つ"},
+            "gone": {"type": "string", "description": "この文字が消えるまで待つ"},
+            "timeout_ms": {"type": "integer"}}},
+    },
+    "required": ["op"],
+}
+
+TOOLS = [
+    {"name": "windows", "description": "画面に出ている窓の一覧（id・題名・アプリ・大きさ・状態）。",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "observe", "description": "窓の部品を番号付きの木で読む。image=true で窓だけの画像も撮る（ほかの窓は写らない）。",
+     "inputSchema": {"type": "object", "properties": {
+         "window": {"type": "string", "description": "windows の id（w1 など）か、題名の一部"},
+         "image": {"type": "boolean", "description": "画像も返す（既定 false。文字で足りないときだけ）"},
+         "tree": {"type": "boolean", "description": "部品の木を返す（既定 true）"},
+         "max_edge": {"type": "integer", "description": "画像の長い辺の最大 px（既定 1280）"}},
+         "required": ["window"]}},
+    {"name": "act", "description": "窓に対して最大 12 手をまとめて実行する。live=false（既定）は試しで、動かさずに計画と確認の要否を返す。",
+     "inputSchema": {"type": "object", "properties": {
+         "window": {"type": "string"}, "steps": {"type": "array", "items": STEP, "maxItems": 12},
+         "live": {"type": "boolean", "description": "true で本当に動かす"},
+         "note": {"type": "string", "description": "この一連の操作の目的"}},
+         "required": ["window", "steps"]}},
+    {"name": "open_app", "description": "アプリを起動する。許可リスト（メモ帳・電卓・ペイント・エクスプローラー・設定・Edge など）か、"
+                                        "スタートメニューの名前と完全に一致するものだけ。端末は起動しない。",
+     "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
+    {"name": "close_app", "description": "窓を閉じる（WM_CLOSE。保存の確認は残る）。",
+     "inputSchema": {"type": "object", "properties": {"window": {"type": "string"}}, "required": ["window"]}},
+    {"name": "stop", "description": "操作を止める。再開には resume が要る。", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "resume", "description": "止まった操作を再開する（ご本人への確認の窓が出る）。",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "status", "description": "見張り・停止・手数の状態。", "inputSchema": {"type": "object", "properties": {}}},
+]
+
+
+class Server:
+    def __init__(self):
+        self.session: Session | None = None
+
+    def _sess(self) -> Session:
+        if self.session is None:
+            self.session = Session()
+        return self.session
+
+    def call(self, name: str, args: dict) -> dict:
+        s = self._sess()
+        try:
+            if name == "windows":
+                return _text(s.windows())
+            if name == "observe":
+                text, pic = s.observe(args["window"], bool(args.get("image")), args.get("tree", True),
+                                      int(args.get("max_edge", 1280)))
+                content = [{"type": "text", "text": text}]
+                if pic:
+                    content.append({"type": "image", "data": image_b64(pic), "mimeType": "image/png"})
+                return {"content": content}
+            if name == "act":
+                return _text(s.act(args["window"], args.get("steps") or [], bool(args.get("live")), args.get("note", "")))
+            if name == "open_app":
+                return _text(s.open_app(args["name"]))
+            if name == "close_app":
+                return _text(s.close_app(args["window"]))
+            if name == "stop":
+                return _text(s.stop())
+            if name == "resume":
+                return _text(s.resume())
+            if name == "status":
+                return _text(s.status())
+            return _text(f"知らない道具: {name}", error=True)
+        except ToolError as e:
+            return _text(str(e), error=True)
+        except KeyError as e:
+            return _text(f"引数 {e} がありません", error=True)
+        except Exception as e:  # 想定外は中身を返す（直すため）
+            s.log("error", tool=name, error=repr(e), tb=traceback.format_exc())
+            return _text(f"想定外の失敗: {e!r}", error=True)
+
+    def handle(self, msg: dict) -> dict | None:
+        mid, method = msg.get("id"), msg.get("method", "")
+        params = msg.get("params") or {}
+        if mid is None:  # 通知（initialized・cancelled など）は返事しない
+            return None
+        if method == "initialize":
+            return _ok(mid, {"protocolVersion": params.get("protocolVersion", PROTOCOL),
+                             "capabilities": {"tools": {}},
+                             "serverInfo": {"name": "yubisaki", "version": __version__},
+                             "instructions": INSTRUCTIONS})
+        if method == "ping":
+            return _ok(mid, {})
+        if method == "tools/list":
+            return _ok(mid, {"tools": TOOLS})
+        if method == "tools/call":
+            return _ok(mid, self.call(params.get("name", ""), params.get("arguments") or {}))
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"未対応: {method}"}}
+
+
+def _text(t: str, error: bool = False) -> dict:
+    return {"content": [{"type": "text", "text": t}], "isError": error}
+
+
+def _ok(mid, result) -> dict:
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def main() -> None:
+    out = sys.stdout
+    sys.stdout = sys.stderr  # print が JSON-RPC を壊さないように
+    out.reconfigure(encoding="utf-8", newline="\n")
+    sys.stdin.reconfigure(encoding="utf-8")
+    srv = Server()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        reply = srv.handle(msg)
+        if reply is not None:
+            out.write(json.dumps(reply, ensure_ascii=False) + "\n")
+            out.flush()

@@ -1,0 +1,509 @@
+"""道具の中身。MCP の層（server.py）からも、試験からも直接呼べる。"""
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import glob
+import json
+import os
+import time
+from dataclasses import dataclass
+
+from . import confirm, png, safety, uia
+from . import winapi as w
+from .guard import Guard
+
+MAX_STEPS_PER_ACT = 12
+BUDGET = 60          # これだけ本当に動かしたら、続けるかをご本人に聞く
+TYPE_CHUNK = 12      # 文字はこの数ずつ送り、そのたびに前面の窓を確かめ直す（Valen 版）
+
+# 起動してよいアプリ（名前→実行するもの）。ほかはスタートメニューの名前と完全に一致したものだけ。
+APPS = {
+    "メモ帳": "notepad.exe", "notepad": "notepad.exe",
+    "電卓": "calc.exe", "calculator": "calc.exe",
+    "ペイント": "mspaint.exe", "paint": "mspaint.exe",
+    "エクスプローラー": "explorer.exe", "explorer": "explorer.exe",
+    "文字コード表": "charmap.exe", "charmap": "charmap.exe",
+    "ワードパッド": "write.exe",
+    "設定": "ms-settings:", "settings": "ms-settings:",
+    "edge": "msedge.exe", "microsoft edge": "msedge.exe",
+}
+NEVER_LAUNCH = ("cmd", "powershell", "pwsh", "terminal", "wsl", "bash", "regedit", "コマンド", "ターミナル",
+                "レジストリ", "python", "node", "wt")
+
+VK = {
+    "enter": 0x0D, "return": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20, "backspace": 0x08,
+    "delete": 0x2E, "del": 0x2E, "insert": 0x2D, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+    "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "ctrl": 0x11, "control": 0x11, "shift": 0x10,
+    "alt": 0x12, "win": 0x5B, "menu": 0x5D, "apps": 0x5D, "printscreen": 0x2C, "capslock": 0x14,
+    "henkan": 0x1C, "muhenkan": 0x1D, "kanji": 0x19, "変換": 0x1C, "無変換": 0x1D, "半角/全角": 0x19,
+    **{f"f{i}": 0x6F + i for i in range(1, 25)},
+}
+MODIFIERS = {"ctrl", "control", "shift", "alt", "win"}
+
+
+class ToolError(Exception):
+    """Claude に返す失敗（日本語の理由つき）。"""
+
+
+@dataclass
+class WinRef:
+    id: str
+    hwnd: int
+    pid: int
+    start: int | None
+
+
+def _log_dir() -> str:
+    d = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "yubisaki", "log")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+class Session:
+    def __init__(self):
+        w.set_dpi_aware()
+        self.guard = Guard()
+        self.hooks_ok = self.guard.start()
+        self.own_il = w.own_integrity()
+        self.refs: dict[str, WinRef] = {}
+        self._ref_by_hwnd: dict[int, str] = {}
+        self._next_ref = 1
+        self.registry = uia.Registry()
+        self.snapshots: dict[int, uia.Snapshot] = {}
+        self.scales: dict[int, tuple[float, int, int]] = {}  # hwnd → (倍率, 左, 上)
+        self.live_steps = 0
+        self.budget = BUDGET
+
+    # ---------------------------------------------------------------- 共通
+
+    def log(self, kind: str, **data) -> None:
+        rec = {"t": dt.datetime.now().isoformat(timespec="milliseconds"), "kind": kind, **data}
+        path = os.path.join(_log_dir(), dt.date.today().isoformat() + ".jsonl")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def _check_desktop(self) -> None:
+        if w.session_id() == 0:
+            raise ToolError("画面の無いセッション（ssh やサービス）で動いています。Claude Code を Windows の画面で起動してください。")
+        if not w.has_input_desktop():
+            raise ToolError("画面がロックされているか、サインインの画面です。ロックを解いてください。")
+
+    def _ref_for(self, hwnd: int, pid: int, start) -> str:
+        rid = self._ref_by_hwnd.get(hwnd)
+        if rid and self.refs[rid].pid == pid and self.refs[rid].start == start:
+            return rid
+        rid = f"w{self._next_ref}"
+        self._next_ref += 1
+        self.refs[rid] = WinRef(rid, hwnd, pid, start)
+        self._ref_by_hwnd[hwnd] = rid
+        return rid
+
+    def _resolve(self, window: str) -> w.WinInfo:
+        """'w3' か、題名の一部で窓を選ぶ。pid と起動時刻が変わっていたら別の窓とみなす。"""
+        if not window:
+            raise ToolError("窓を指定してください（windows の id か題名の一部）")
+        ref = self.refs.get(window)
+        if ref:
+            if not w.user32.IsWindow(ref.hwnd):
+                raise ToolError(f"窓 {window} はもう閉じられています")
+            info = w.window_info(ref.hwnd)
+            if info.pid != ref.pid or info.start != ref.start:
+                raise ToolError(f"窓 {window} は別のアプリに入れ替わっています。windows で選び直してください")
+            return info
+        hits = [i for i in w.list_windows() if window.lower() in i.title.lower()]
+        if not hits:
+            raise ToolError(f"「{window}」という窓が見つかりません。windows で一覧を見てください")
+        if len(hits) > 1:
+            names = "、".join(f"{self._ref_for(i.hwnd, i.pid, i.start)}「{i.title}」" for i in hits[:6])
+            raise ToolError(f"「{window}」に当たる窓が複数あります: {names}")
+        i = hits[0]
+        self._ref_for(i.hwnd, i.pid, i.start)
+        return i
+
+    # ---------------------------------------------------------------- windows
+
+    def windows(self) -> str:
+        self._check_desktop()
+        fg = w.foreground()
+        lines = []
+        for i in w.list_windows():
+            rid = self._ref_for(i.hwnd, i.pid, i.start)
+            notes = []
+            if i.hwnd == fg:
+                notes.append("前面")
+            if self.own_il is not None and i.integrity is not None and i.integrity > self.own_il:
+                notes.append("管理者・操作不可")
+            if safety.is_terminal(i.exe, i.cls):
+                notes.append("端末・操作不可")
+            if i.owner:
+                orid = self._ref_by_hwnd.get(i.owner)
+                notes.append(f"{orid} のダイアログ" if orid else "ダイアログ")
+            l, t, r, b = i.rect
+            lines.append(f"{rid} 「{i.title}」 {i.exe} {r - l}x{b - t}" + (f" ({'・'.join(notes)})" if notes else ""))
+        status = []
+        if not self.hooks_ok:
+            status.append("見張りのフックが動いていないので、本当の操作はできません")
+        if self.guard.stopped:
+            status.append(f"停止中（{self.guard.stop_reason}）。resume で再開できます")
+        return "\n".join(lines + status) or "窓がありません"
+
+    # ---------------------------------------------------------------- observe
+
+    def observe(self, window: str, image: bool = False, tree: bool = True, max_edge: int = 1280):
+        """返り値: (文字, PNG のバイト列 or None)"""
+        self._check_desktop()
+        info = self._resolve(window)
+        rid = self._ref_for(info.hwnd, info.pid, info.start)
+        t0 = time.perf_counter()
+        parts = [f"{rid} 「{info.title}」 {info.exe}"]
+        if tree:
+            prev = self.snapshots.get(info.hwnd)
+            snap = uia.Snapshot(info.hwnd, self.registry).build()
+            self.snapshots[info.hwnd] = snap
+            text = snap.render(prev)
+            parts.append(text if text else "（UIA で読める部品がありません。image=true で画像を見てください）")
+        pic = None
+        if image:
+            wd, ht, rgb, scale = w.capture_window(info.hwnd, max_edge)
+            pic = png.encode_rgb(wd, ht, rgb)
+            l, t, _, _ = info.rect
+            self.scales[info.hwnd] = (scale, l, t)
+            parts.append(f"画像 {wd}x{ht}（座標はこの画像の px で指定できます。coords=\"image\"）")
+        parts.append(f"（{(time.perf_counter() - t0) * 1000:.0f}ms）")
+        self.log("observe", window=rid, title=info.title, image=image)
+        return "\n".join(parts), pic
+
+    # ---------------------------------------------------------------- act
+
+    def act(self, window: str, steps: list[dict], live: bool = False, note: str = "") -> str:
+        self._check_desktop()
+        if not steps:
+            raise ToolError("steps が空です")
+        if len(steps) > MAX_STEPS_PER_ACT:
+            raise ToolError(f"1回の act は {MAX_STEPS_PER_ACT} 手までです")
+        info = self._resolve(window)
+        rid = self._ref_for(info.hwnd, info.pid, info.start)
+        v = safety.check_window(info.exe, info.cls, info.title, info.integrity, self.own_il)
+        if v.level == "deny":
+            raise ToolError(v.reason)
+        if live:
+            if self.guard.stopped:
+                raise ToolError(f"停止中です（{self.guard.stop_reason}）。続けるには resume を呼んでください（ご本人の確認が出ます）")
+            if not self.hooks_ok or not self.guard.alive():
+                raise ToolError("見張りのフックが動いていないので、本当の操作はしません")
+            if w.user_holding_modifier():
+                raise ToolError("いま Shift・Ctrl・Alt・Win のどれかが押されています。離してからにします")
+
+        snap = self.snapshots.get(info.hwnd)
+        before_windows = {i.hwnd for i in w.list_windows() if i.pid == info.pid}
+        report = []
+        self.log("act", window=rid, live=live, note=note,
+                 steps=[{k: (f"<{len(v)} 字>" if k == "text" else v) for k, v in s.items()} for s in steps])
+
+        if live:
+            self.guard.begin()
+        try:
+            for n, step in enumerate(steps, 1):
+                op = step.get("op", "")
+                node = self._node(snap, step) if "ref" in step else None
+                verdict = safety.check_step(
+                    op, text=step.get("text", ""), key=step.get("key", ""),
+                    target_name=(node.name if node else ""), note=step.get("note", "") or note,
+                    password=bool(node and node.password))
+                head = f"{n}. {self._describe(step, node)}"
+                if verdict.level == "deny":
+                    report.append(f"{head} → やめました: {verdict.reason}")
+                    break
+                if not live:
+                    report.append(head + (f" → 本番では確認が出ます（{verdict.reason}）" if verdict.level == "ask" else " → 試し（動かしていません）"))
+                    continue
+                if verdict.level == "ask":
+                    self.guard.end()
+                    ans = confirm.ask(info.title, f"次の操作をしてよいですか？\n{self._describe(step, node)}",
+                                      f"理由: {verdict.reason}\n説明: {step.get('note') or note or '（なし）'}")
+                    self.guard.begin()
+                    self.log("confirm", window=rid, step=n, answer=ans, reason=verdict.reason)
+                    if ans != "yes":
+                        report.append(f"{head} → ご本人が許可しませんでした（{ans}）。ここで止めます")
+                        break
+                if self.live_steps >= self.budget:
+                    self.guard.end()
+                    ans = confirm.ask(info.title, f"{self.live_steps} 手を動かしました。続けてよいですか？",
+                                      f"続けると、さらに {BUDGET} 手まで動かします。")
+                    self.guard.begin()
+                    if ans != "yes":
+                        report.append(f"{head} → 手数の上限で止めました")
+                        break
+                    self.budget += BUDGET
+                try:
+                    how = self._run_step(info, step, node)
+                except (ToolError, uia.UiaError, w.InputBlocked) as e:
+                    report.append(f"{head} → 失敗: {e}")
+                    break
+                self.live_steps += 1
+                why = self.guard.interrupted()
+                if why:
+                    report.append(f"{head} → {how}。ただし{why}ので、ここで止めました")
+                    break
+                new = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd not in before_windows]
+                if new:
+                    rid2 = self._ref_for(new[0].hwnd, new[0].pid, new[0].start)
+                    report.append(f"{head} → {how}。新しい窓 {rid2}「{new[0].title}」が出たので止めました")
+                    break
+                exp = step.get("expect")
+                if exp:
+                    ok, msg = self._wait_expect(info.hwnd, exp)
+                    report.append(f"{head} → {how}。{msg}")
+                    if not ok:
+                        break
+                else:
+                    report.append(f"{head} → {how}")
+        finally:
+            if live:
+                self.guard.end()
+
+        if live and w.user32.IsWindow(info.hwnd):
+            try:
+                time.sleep(0.15)
+                prev = self.snapshots.get(info.hwnd)
+                after = uia.Snapshot(info.hwnd, self.registry).build()
+                self.snapshots[info.hwnd] = after
+                changed = [ln for ln in after.render(prev).splitlines() if ln[:1] in "+~"]
+                if changed:
+                    report.append("変わった部品:\n" + "\n".join(changed[:60]) +
+                                  (f"\n…ほか {len(changed) - 60} 行" if len(changed) > 60 else ""))
+                else:
+                    report.append("部品の木には変化がありません")
+            except Exception as e:  # 窓が閉じた直後など
+                report.append(f"（後の読み取りに失敗: {e}）")
+        return f"{rid} 「{info.title}」 {'本番' if live else '試し'}\n" + "\n".join(report)
+
+    def _node(self, snap, step):
+        if snap is None:
+            raise ToolError("先に observe で部品を読んでください（ref の番号はその結果のものです）")
+        try:
+            num = int(step["ref"])
+        except (TypeError, ValueError):
+            raise ToolError(f"ref は部品の番号（整数）で指定してください: {step['ref']!r}")
+        node = snap.by_num.get(num)
+        if node is None:
+            raise ToolError(f"部品 {step['ref']} は最後の observe にありません。observe し直してください")
+        return node
+
+    @staticmethod
+    def _describe(step: dict, node) -> str:
+        op = step.get("op", "?")
+        target = f"{node.num}[{node.kind}]「{node.name}」" if node else (
+            f"({step.get('x')},{step.get('y')})" if "x" in step else "")
+        extra = ""
+        if "text" in step:
+            t = step["text"]
+            extra = f" 「{t[:40]}{'…' if len(t) > 40 else ''}」"
+        if "key" in step:
+            extra = f" {step['key']}"
+        if op == "scroll":
+            extra = f" {step.get('amount', 3)}"
+        if op == "wait":
+            extra = f" {step.get('ms', 500)}ms"
+        return f"{op} {target}{extra}".strip()
+
+    def _point(self, info, step, node) -> tuple[int, int]:
+        if node is not None:
+            if node.rect[2] <= 0 or node.rect[3] <= 0:
+                raise ToolError(f"部品 {node.num} は大きさが 0 で、押せる場所がありません")
+            return node.center
+        if "x" not in step or "y" not in step:
+            raise ToolError("ref か x・y を指定してください")
+        x, y = int(step["x"]), int(step["y"])
+        if step.get("coords", "image") == "image":
+            sc = self.scales.get(info.hwnd)
+            if sc is None:
+                raise ToolError("画像の座標を使うには、先に observe(image=true) で画像を撮ってください")
+            scale, l, t = sc
+            return l + round(x / scale), t + round(y / scale)
+        return x, y
+
+    def _front(self, info) -> None:
+        if not w.bring_to_front(info.hwnd):
+            fg = w.foreground()
+            if not fg or w.window_pid(fg) != info.pid:
+                raise ToolError("窓を前面に出せませんでした（ほかの窓が前面を握っています）")
+
+    def _check_point(self, info, x, y) -> None:
+        hit = w.top_level_of(w.user32.WindowFromPoint(w.wt.POINT(x, y)))
+        if not hit or w.window_pid(hit) != info.pid:
+            raise ToolError(f"点 ({x},{y}) は対象の窓の上にありません（ほかの窓に隠れているか、窓の外です）")
+
+    def _run_step(self, info, step, node) -> str:
+        op = step.get("op", "")
+        if op in ("click", "double_click", "right_click"):
+            if op == "click" and node is not None and not step.get("mouse"):
+                for act in ("invoke", "toggle", "select"):
+                    if act in node.actions:
+                        uia.do_pattern(node, act)
+                        return f"UIA の {act} で押しました（ポインタは動かしていません）"
+            x, y = self._point(info, step, node)
+            self._front(info)
+            self._check_point(info, x, y)
+            if w.user_holding_modifier():
+                raise ToolError("Shift・Ctrl・Alt・Win が押されているので、クリックしません")
+            btn = "right" if op == "right_click" else "left"
+            w.mouse_click(x, y, btn, 2 if op == "double_click" else 1)
+            return f"マウスで ({x},{y}) を{'ダブル' if op == 'double_click' else ''}クリックしました"
+        if op in ("invoke", "toggle", "select", "expand", "focus"):
+            if node is None:
+                raise ToolError(f"{op} には ref が要ります")
+            uia.do_pattern(node, op)
+            return f"UIA の {op}"
+        if op == "set_value":
+            if node is None:
+                raise ToolError("set_value には ref が要ります")
+            uia.do_pattern(node, "set_value", step.get("text", ""))
+            return "UIA で値を入れました（IME を通していません）"
+        if op == "type":
+            text = step.get("text", "")
+            if node is not None:
+                uia.do_pattern(node, "focus")
+            self._front(info)
+            for i in range(0, len(text), TYPE_CHUNK):
+                fg = w.foreground()
+                if not fg or w.window_pid(fg) != info.pid:
+                    raise ToolError(f"入力の途中で前面の窓が替わったので止めました（{i} 字まで）")
+                if w.user_holding_modifier():
+                    raise ToolError(f"Shift・Ctrl・Alt・Win が押されたので止めました（{i} 字まで）")
+                if self.guard.interrupted():
+                    raise ToolError(f"{self.guard.interrupted()}ので止めました（{i} 字まで）")
+                w.send_unicode(text[i:i + TYPE_CHUNK])
+                time.sleep(0.015)
+            return f"{len(text)} 字を打ちました"
+        if op == "key":
+            seq, bare = self._parse_key(step.get("key", ""))
+            self._front(info)
+            if bare and w.ime_open(w.foreground()):
+                raise ToolError("IME がオンなので、文字のキーは押しません（文字は type で入れてください）")
+            w.send_keys(seq)
+            return f"{step.get('key')} を押しました"
+        if op == "scroll":
+            x, y = self._point(info, step, node)
+            self._front(info)
+            self._check_point(info, x, y)
+            w.mouse_wheel(x, y, int(step.get("amount", 3)), bool(step.get("horizontal")))
+            return f"({x},{y}) で {step.get('amount', 3)} 段スクロールしました"
+        if op == "wait":
+            ms = min(int(step.get("ms", 500)), 5000)
+            time.sleep(ms / 1000)
+            return f"{ms}ms 待ちました"
+        raise ToolError(f"知らない op: {op}")
+
+    def _parse_key(self, combo: str):
+        parts = [p for p in combo.lower().replace(" ", "").split("+") if p]
+        if not parts:
+            raise ToolError("key が空です")
+        vks = []
+        for p in parts:
+            if p in VK:
+                vks.append(VK[p])
+            elif len(p) == 1 and p.isalnum() and p.isascii():
+                vks.append(ord(p.upper()))
+            elif len(p) == 1:
+                r = w.user32.VkKeyScanW(p)
+                if r == -1:
+                    raise ToolError(f"キー「{p}」を出せません")
+                if r & 0x100:
+                    vks.append(0x10)
+                vks.append(r & 0xFF)
+            else:
+                raise ToolError(f"知らないキー「{p}」")
+        bare = len(parts) == 1 and parts[0] not in VK
+        seq = [(v, False) for v in vks] + [(v, True) for v in reversed(vks)]
+        return seq, bare
+
+    def _wait_expect(self, hwnd, exp: dict) -> tuple[bool, str]:
+        want, gone = exp.get("text"), exp.get("gone")
+        end = time.monotonic() + min(int(exp.get("timeout_ms", 2000)), 10000) / 1000
+        while True:
+            snap = uia.Snapshot(hwnd, self.registry).build()
+            ok = (not want or snap.text_contains(want)) and (not gone or not snap.text_contains(gone))
+            if ok:
+                return True, "期待どおり" + (f"「{want}」が出ました" if want else f"「{gone}」が消えました")
+            if time.monotonic() > end:
+                return False, "期待と違います: " + (f"「{want}」が出ません" if want else f"「{gone}」が消えません")
+            time.sleep(0.1)
+
+    # ---------------------------------------------------------------- そのほか
+
+    def open_app(self, name: str) -> str:
+        self._check_desktop()
+        key = name.strip().lower()
+        if any(b in key for b in NEVER_LAUNCH):
+            raise ToolError(f"「{name}」は起動しません（端末やレジストリなど）")
+        target = APPS.get(name.strip()) or APPS.get(key)
+        if target is None:
+            target = self._start_menu(name.strip())
+        if target is None:
+            raise ToolError(f"「{name}」は許可リストにも、スタートメニューにもありません（名前は完全に一致させてください）")
+        before = {i.hwnd for i in w.list_windows()}
+        os.startfile(target)
+        self.log("open_app", name=name, target=os.path.basename(target))
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            time.sleep(0.3)
+            new = [i for i in w.list_windows() if i.hwnd not in before]
+            if new:
+                i = new[0]
+                return f"起動しました: {self._ref_for(i.hwnd, i.pid, i.start)}「{i.title}」 {i.exe}"
+        return "起動しましたが、10 秒以内に新しい窓が出ませんでした（windows で確かめてください）"
+
+    @staticmethod
+    def _start_menu(name: str) -> str | None:
+        roots = [os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), r"Microsoft\Windows\Start Menu\Programs"),
+                 os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs")]
+        for r in roots:
+            for p in glob.glob(os.path.join(glob.escape(r), "**", "*.lnk"), recursive=True):
+                if os.path.splitext(os.path.basename(p))[0].lower() == name.lower():
+                    return p
+        return None
+
+    def close_app(self, window: str) -> str:
+        self._check_desktop()
+        info = self._resolve(window)
+        v = safety.check_window(info.exe, info.cls, info.title, info.integrity, self.own_il)
+        if v.level == "deny":
+            raise ToolError(v.reason)
+        w.post_close(info.hwnd)
+        self.log("close_app", title=info.title)
+        time.sleep(0.8)
+        if not w.user32.IsWindow(info.hwnd):
+            return f"「{info.title}」を閉じました"
+        dlg = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd != info.hwnd]
+        if dlg:
+            rid = self._ref_for(dlg[0].hwnd, dlg[0].pid, dlg[0].start)
+            return f"閉じる前の確認 {rid}「{dlg[0].title}」が出ています（保存するかはご本人か、指示に従って選んでください）"
+        return "閉じるように伝えましたが、まだ開いています"
+
+    def stop(self) -> str:
+        self.guard.request_stop("stop が呼ばれました")
+        self.log("stop")
+        return "止めました。再開には resume が要ります（ご本人の確認が出ます）"
+
+    def resume(self) -> str:
+        if not self.guard.stopped:
+            return "止まっていません"
+        ans = confirm.ask("再開", "yubisaki の操作を再開してよいですか？", f"止まった理由: {self.guard.stop_reason}")
+        self.log("resume", answer=ans)
+        if ans != "yes":
+            raise ToolError(f"ご本人が再開を許可しませんでした（{ans}）")
+        self.guard.resume()
+        return "再開しました"
+
+    def status(self) -> str:
+        return json.dumps({
+            "セッション": w.session_id(), "画面": w.has_input_desktop(), "見張り": self.hooks_ok and self.guard.alive(),
+            "停止中": self.guard.stopped, "止まった理由": self.guard.stop_reason, "本番の手数": self.live_steps,
+            "確認なしで動かせる残り": max(self.budget - self.live_steps, 0),
+        }, ensure_ascii=False)
+
+
+def image_b64(pic: bytes) -> str:
+    return base64.b64encode(pic).decode("ascii")
