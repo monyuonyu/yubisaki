@@ -596,7 +596,8 @@ class App:
             wdg.bind("<ButtonPress-1>", self._drag_start)
             wdg.bind("<B1-Motion>", self._drag_move)
             wdg.configure(cursor="fleur")
-        self._icon_button(head, "×", self.hide, "閉じる（Esc）").pack(side="right")
+        self._icon_button(head, "×", self.hide, f"閉じる（右下のアイコンに残ります。{HOTKEY_TEXT} で開く）").pack(side="right")
+        self._icon_button(head, "—", self.hide, f"小さくする（Esc。{HOTKEY_TEXT} で戻る）").pack(side="right", padx=(0, self.px(2)))
         self._icon_button(head, "＋", self.new_chat, "新しい会話").pack(side="right", padx=(0, self.px(2)))
 
         # 作業中に流れる細い帯（動いていることが見える）
@@ -659,7 +660,8 @@ class App:
         self.placeholder_on = False
         self.hint = tk.Label(p, text="", font=f(8), bg=C["bg"], fg=C["faint"], anchor="w")
         self.hint.pack(fill="x", padx=self.px(16), pady=(0, self.px(10)))
-        p.bind("<Escape>", lambda e: None if self.runner.busy else self.hide())
+        p.bind("<Escape>", lambda e: self.hide())
+        self.entry.bind("<Escape>", lambda e: self.hide())  # 本来の入力欄はキーを吸い込むので、欄の側でも拾う
         self.panel = p
         p.update_idletasks()
         hwnd = self._panel_hwnd()
@@ -808,10 +810,13 @@ class App:
         self.panel.withdraw()
 
     def toggle(self) -> None:
-        if self.panel.state() == "withdrawn" or self.runner.busy:
-            self.show()
-        else:
+        # 隠すのは、小窓が一番前に出ているときだけ。後ろに回っているときに押すと隠れてしまい、
+        # 「開かない」ように見えた（12/20）
+        front = self.panel.state() != "withdrawn" and w.top_level_of(w.foreground()) == self._panel_hwnd()
+        if front:
             self.hide()
+        else:
+            self.show()
 
     def _add(self, kind: str, s: str) -> None:
         self.transcript.append(f"[{kind}] {s}")

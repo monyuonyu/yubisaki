@@ -40,6 +40,7 @@ WM_CTLCOLOREDIT, WM_GETTEXTLENGTH, WM_GETTEXT, WM_SETTEXT = 0x0133, 0x000E, 0x00
 EM_SETSEL, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETMARGINS = 0x00B1, 0x00C2, 0x1501, 0x00D3
 GWLP_WNDPROC = -4
 VK_RETURN = 0x0D
+VK_ESCAPE = 0x1B
 
 
 def _rgb(hexcolor: str) -> int:
@@ -56,6 +57,7 @@ class NativeEntry:
         self._on_return = None
         self._on_focus_in = None
         self._on_focus_out = None
+        self._on_escape = None
         self._fg = _rgb(fg)
         self._bg = _rgb(bg)
         self._brush = gdi32.CreateSolidBrush(self._bg)
@@ -85,7 +87,8 @@ class NativeEntry:
     def _poll(self) -> None:
         while self._events:
             ev = self._events.popleft()
-            fn = {"return": self._on_return, "in": self._on_focus_in, "out": self._on_focus_out}.get(ev)
+            fn = {"return": self._on_return, "in": self._on_focus_in, "out": self._on_focus_out,
+                  "escape": self._on_escape}.get(ev)
             if fn:
                 fn()
         self.frame.after(30, self._poll)
@@ -102,7 +105,10 @@ class NativeEntry:
         if msg == WM_KEYDOWN and wparam == VK_RETURN:
             self._events.append("return")
             return 0
-        if msg == WM_CHAR and wparam in (VK_RETURN, 0x0A):
+        if msg == WM_KEYDOWN and wparam == VK_ESCAPE:  # 欄に吸い込まれて窓の Esc が効かなかった
+            self._events.append("escape")
+            return 0
+        if msg == WM_CHAR and wparam in (VK_RETURN, 0x0A, 0x1B):
             return 0  # 一行の欄で Enter の音を鳴らさない
         if msg == WM_SETFOCUS:
             self._events.append("in")
@@ -119,6 +125,8 @@ class NativeEntry:
             self._on_focus_in = cb
         elif event == "<FocusOut>":
             self._on_focus_out = cb
+        elif event == "<Escape>":
+            self._on_escape = cb
 
     def get(self) -> str:
         n = user32.SendMessageW(self.hwnd, WM_GETTEXTLENGTH, 0, 0)
