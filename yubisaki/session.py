@@ -166,7 +166,8 @@ class Session:
         """返り値: (文字, PNG のバイト列 or None)"""
         self._check_desktop()
         if is_screen(window):
-            return self.observe_screen(max_edge if max_edge != 1280 else SCREEN_EDGE)
+            return self.observe_screen(max_edge if max_edge != 1280 else SCREEN_EDGE, image is not False)
+        image = bool(image)
         info = self._resolve(window)
         rid = self._ref_for(info.hwnd, info.pid, info.start)
         t0 = time.perf_counter()
@@ -226,10 +227,16 @@ class Session:
 
     # ---------------------------------------------------------------- 画面全体
 
-    def observe_screen(self, max_edge: int) -> tuple[str, bytes]:
-        """画面全体を撮り、窓の一覧を画像の座標で添える。"""
+    def observe_screen(self, max_edge: int, with_image: bool = True) -> tuple[str, bytes | None]:
+        """画面全体を撮り、窓の一覧を画像の座標で添える。with_image=False は撮らずに一覧だけ
+        （ご本人の窓まで写る画像が要らないとき。12/20、一覧だけ欲しいのに全体が撮れてしまった）。"""
         t0 = time.perf_counter()
-        wd, ht, rgb, scale, left, top = w.capture_screen(max_edge)
+        if with_image:
+            wd, ht, rgb, scale, left, top = w.capture_screen(max_edge)
+        else:
+            left, top, sw, sh = w.virtual_screen_rect()
+            scale = min(1.0, max_edge / max(sw, sh))
+            wd, ht, rgb = max(1, round(sw * scale)), max(1, round(sh * scale)), None
         self.scales["screen"] = (scale, left, top)
         # 撮ったときの窓の重なり（上から順）。押す前に、その点の窓が変わっていないかを比べる
         self.screen_layout = [(i.hwnd, i.title, i.rect) for i in w.list_windows()]
@@ -250,8 +257,10 @@ class Session:
                          + (f" ({'・'.join(notes)})" if notes else ""))
         lines.append("細かい入力や押下は、窓の id で observe すると部品の名前で正確にできます。")
         lines.append(f"（{(time.perf_counter() - t0) * 1000:.0f}ms）")
-        self.log("observe", window="screen", image=True)
-        return "\n".join(lines), png.encode_rgb(wd, ht, rgb)
+        if not with_image:
+            lines[0] = f"画面全体（画像なし。座標は {wd}x{ht} の画像の px として act(window=\"screen\") に使える）"
+        self.log("observe", window="screen", image=with_image)
+        return "\n".join(lines), (png.encode_rgb(wd, ht, rgb) if with_image else None)
 
     def _layout_at(self, x: int, y: int):
         """撮ったときに、その点で一番上にあった窓（hwnd, 題名）。一覧に無い場所（タスクバーなど）は None。"""

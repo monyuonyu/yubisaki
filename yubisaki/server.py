@@ -66,7 +66,7 @@ TOOLS = [
                                        "（image=true で窓だけの画像も撮る）。",
      "inputSchema": {"type": "object", "properties": {
          "window": {"type": "string", "description": "\"screen\"（画面全体）か、windows の id（w1 など）か、題名の一部"},
-         "image": {"type": "boolean", "description": "画像も返す（既定 false。文字で足りないときだけ）"},
+         "image": {"type": "boolean", "description": "画像も返す（窓は既定 false。文字で足りないときだけ）。window=\"screen\" は既定で画像を撮り、false なら窓の一覧の文字だけ"},
          "tree": {"type": "boolean", "description": "部品の木を返す（既定 true）"},
          "max_edge": {"type": "integer", "description": "画像の長い辺の最大 px（既定: 窓 1280、画面全体 1600）"},
          "find": {"type": "string", "description": "名前か値にこの文字を含む部品だけ（大きいページで）"},
@@ -130,7 +130,9 @@ class Server:
             if name == "windows":
                 return _text(s.windows())
             if name == "observe":
-                text, pic = s.observe(args["window"], bool(args.get("image")), args.get("tree", True),
+                # 画面全体は、image を書かなければ今までどおり画像も撮る。image=false なら窓の一覧の文字だけ
+                img = args.get("image")
+                text, pic = s.observe(args["window"], img if img is False else bool(img) or None, args.get("tree", True),
                                       int(args.get("max_edge", 1280)), args.get("find", ""),
                                       args.get("under"), bool(args.get("interactive")), bool(args.get("bounds")))
                 content = [{"type": "text", "text": text}]
