@@ -35,6 +35,7 @@ APPS = {
     "設定": "ms-settings:", "settings": "ms-settings:",
     "edge": "msedge.exe", "microsoft edge": "msedge.exe",
 }
+BROWSER_EXES = {"msedge.exe", "chrome.exe", "brave.exe", "vivaldi.exe", "opera.exe", "firefox.exe"}
 LAZY_UIA_EXES = {"msedge.exe", "chrome.exe", "brave.exe", "vivaldi.exe", "opera.exe", "code.exe", "slack.exe",
                  "discord.exe", "teams.exe", "ms-teams.exe", "obsidian.exe", "notion.exe", "electron.exe", "claude.exe"}
 NEVER_LAUNCH = ("cmd", "powershell", "pwsh", "terminal", "wsl", "bash", "regedit", "コマンド", "ターミナル",
@@ -355,6 +356,7 @@ class Session:
                             time.sleep(0.1)
                             if w.foreground() != hwnd:
                                 raise ToolError("前面の窓を戻せませんでした")
+                        self._check_typing_focus()
                         how = self._type_front(st)
                     else:
                         how = self._run_step(info, st, None)
@@ -649,6 +651,24 @@ class Session:
                 raise ToolError(f"窓を前面に出せませんでした。前面を握っているのは {who}。{hint}。"
                                 "（UIA で押せる部品なら、前面に出さずに click・set_value で操作できます）")
 
+    def _check_typing_focus(self) -> None:
+        """ブラウザでは、入力欄の外へ打たない（キーがページのショートカットとして働き、
+        Gmail で 1 件目のメールが開いて既読・スター付きになった。12/20）。
+        クリックの直後は焦点の移りが遅れることがあるので少し待って見直す。"""
+        fg = w.foreground()
+        if not fg or os.path.basename(w.process_image(w.window_pid(fg))).lower() not in BROWSER_EXES:
+            return
+        end = time.monotonic() + 0.8
+        while True:
+            ok, desc = uia.focus_editable()
+            if ok or time.monotonic() > end:
+                break
+            time.sleep(0.1)
+        if not ok:
+            raise ToolError(f"入力欄にカーソルがありません（焦点は {desc}）。ブラウザではキーがページの"
+                            "ショートカットとして働くので打ちませんでした。撮り直して入力欄が開いているか確かめ、"
+                            "欄をクリックしてから（または ref を付けて）打ってください")
+
     def _check_point(self, info, x, y) -> None:
         hit = w.top_level_of(w.user32.WindowFromPoint(w.wt.POINT(x, y)))
         if not w.belongs_to(hit, info.hwnd):
@@ -687,6 +707,8 @@ class Session:
             self._front(info, node)
             if node is not None:
                 uia.do_pattern(node, "focus")
+            else:
+                self._check_typing_focus()
             for i in range(0, len(text), TYPE_CHUNK):
                 self._steady()
                 fg = w.foreground()

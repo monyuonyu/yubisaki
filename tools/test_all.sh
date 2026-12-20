@@ -4,7 +4,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 fail=0
 python3 "$here/tests/run_unit.py" | tail -1 || fail=1
-for t in e2e_basic e2e_edge e2e_dialog e2e_more e2e_confirm e2e_screen e2e_macro e2e_touch; do
+for t in e2e_basic e2e_edge e2e_dialog e2e_more e2e_confirm e2e_screen e2e_macro e2e_touch e2e_browser; do
   out=$("$here/tools/wrun.sh" "tests/$t.py" 180 2>&1)
   echo "$t: $(grep '^結果' <<<"$out")"
   grep '^FAIL' <<<"$out"

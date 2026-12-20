@@ -365,3 +365,26 @@ def name_at(x: int, y: int) -> tuple[str, str]:
         return _clean_name(el.CurrentName or ""), kind if isinstance(kind, str) else ""
     except Exception:  # 読めないアプリ（ゲームなど）もある
         return "", ""
+
+
+def focus_editable() -> tuple[bool, str]:
+    """キーボードの焦点が文字を入れられる部品にあるか。と、その部品の説明。
+    ブラウザで入力欄の外へ打つと、キーがページのショートカット（Gmail の o・s など）として働くので、その前に見る。
+    Chrome で確かめた: 普通の欄・role=textbox は edit で読み取り専用でない。役の無い contenteditable は group だが
+    TextPattern があり aria の性質に readonly=true が無い。ページ本体は document、リンク・ボタンは readonly=true。"""
+    try:
+        el = automation().GetFocusedElement()
+        kind = TYPES.get(el.CurrentControlType, "")
+        name = _clean_name(el.CurrentName or "")[:30]
+        g = el.GetCurrentPropertyValue
+        desc = f"{kind or '部品'}「{name}」" if name else (kind or "部品")
+        if kind in ("edit", "combobox"):
+            return True, desc
+        if g(P_HAS_VALUE) and not g(P_READONLY) and kind != "document":
+            return True, desc
+        props = str(g(30102) or "")  # AriaProperties
+        if kind != "document" and g(30040) and "readonly=true" not in props and "multiline=true" in props:
+            return True, desc  # 役の無い contenteditable
+        return False, desc
+    except Exception:
+        return True, "不明"  # 読めないときは止めない（ブラウザ以外の窓など）

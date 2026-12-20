@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import re
 import ctypes
 import ctypes.wintypes as wt
 import datetime
@@ -74,6 +75,8 @@ SYSTEM_PROMPT = (
     "act は live=true で進めてかまいません（安全の判定と確認の窓は本番でも働きます）。"
     "画面は、全体を見る（observe の window=\"screen\"）か窓ごとに部品を読むかを、依頼と状況に合わせて選んでください。"
     "頼まれていない窓や、関係のないタブ・ファイルには触れないでください。"
+    "ブラウザのページでは、文字のキーがショートカットとして働きます（Gmail の o・s など）。欄を開く操作（作成・返信など）と、"
+    "そこへ打つ手を1回の act に続けて並べず、撮り直して欄が開いたのを確かめてから、欄を指して打ってください。"
     "ご本人が同時に画面を使っていても、頼まれた作業を優先してください。窓は遠慮なく前面に出してかまいません。"
     "途中でご本人が触って結果がずれたら（手の結果に「途中でご本人の…」と出ます）、見直してやり直し、最後までやり遂げてください。簡単に諦めないこと。"
     "わからないことや、やってよいか迷うことは、操作せずに聞き返してください。"
@@ -468,7 +471,10 @@ class Runner:
                     if c.get("type") == "tool_use":
                         self.q.put(("step", describe_tool(c.get("name", ""), c.get("input") or {})))
                     elif c.get("type") == "text" and c.get("text", "").strip():
-                        self.q.put(("think", c["text"].strip()))
+                        # 途中のひとことが英語のことがある（Sonnet）。仮名・漢字の無いものは出さない。
+                        # 最後の答えは result で別に届くので消えない
+                        if re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", c["text"]):
+                            self.q.put(("think", c["text"].strip()))
             elif t == "result":
                 self.session_id = ev.get("session_id") or self.session_id
                 u = ev.get("usage") or {}
