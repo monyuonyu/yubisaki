@@ -11,5 +11,10 @@ $memo = New-Object Windows.Forms.TextBox; $memo.Left = 20; $memo.Top = 165; $mem
 $out = New-Object Windows.Forms.Label; $out.Left = 20; $out.Top = 240; $out.Width = 400; $out.Text = "まだ押されていません"
 $push.Add_Click({ $out.Text = "押されました: " + $name.Text })
 $send.Add_Click({ $out.Text = "送信されました" })
-$f.Controls.AddRange(@($name, $pw, $chk, $push, $send, $memo, $out))
+$save = New-Object Windows.Forms.Button; $save.Left = 280; $save.Top = 125; $save.Width = 120; $save.Text = "保存…"
+$save.Add_Click({
+  $d = New-Object Windows.Forms.SaveFileDialog; $d.Filter = "テキスト (*.txt)|*.txt"; $d.Title = "名前を付けて保存"
+  if ($d.ShowDialog($f) -eq "OK") { [IO.File]::WriteAllText($d.FileName, $memo.Text, [Text.Encoding]::UTF8); $out.Text = "保存しました: " + [IO.Path]::GetFileName($d.FileName) }
+})
+$f.Controls.AddRange(@($name, $pw, $chk, $push, $send, $save, $memo, $out))
 [Windows.Forms.Application]::Run($f)

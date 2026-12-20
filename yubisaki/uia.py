@@ -17,10 +17,10 @@ from comtypes.gen.UIAutomationClient import CUIAutomation8, IUIAutomation  # noq
 # プロパティの番号
 P_RUNTIME, P_RECT, P_TYPE, P_NAME = 30000, 30001, 30003, 30005
 P_FOCUS, P_FOCUSABLE, P_ENABLED, P_AUTOID, P_CLASS = 30008, 30009, 30010, 30011, 30012
-P_PASSWORD, P_OFFSCREEN = 30019, 30022
+P_PASSWORD, P_HWND, P_OFFSCREEN = 30019, 30020, 30022
 P_HAS_EXPAND, P_HAS_INVOKE, P_HAS_SCROLL, P_HAS_SELITEM, P_HAS_TOGGLE, P_HAS_VALUE = 30028, 30031, 30034, 30036, 30041, 30043
 P_VALUE, P_READONLY, P_EXPAND_STATE, P_SELECTED, P_TOGGLE_STATE = 30045, 30046, 30070, 30079, 30086
-CACHED = [P_RUNTIME, P_RECT, P_TYPE, P_NAME, P_FOCUS, P_FOCUSABLE, P_ENABLED, P_AUTOID, P_CLASS, P_PASSWORD,
+CACHED = [P_RUNTIME, P_RECT, P_TYPE, P_NAME, P_FOCUS, P_FOCUSABLE, P_ENABLED, P_AUTOID, P_CLASS, P_PASSWORD, P_HWND,
           P_OFFSCREEN, P_HAS_EXPAND, P_HAS_INVOKE, P_HAS_SCROLL, P_HAS_SELITEM, P_HAS_TOGGLE, P_HAS_VALUE,
           P_READONLY, P_EXPAND_STATE, P_SELECTED, P_TOGGLE_STATE]
 # 値（P_VALUE）はわざとキャッシュに入れない（パスワード欄の値を一度も取らないため）
@@ -87,6 +87,8 @@ class Node:
     password: bool
     actions: list[str]
     el: object = field(repr=False, default=None)
+    hwnd: int = 0          # 部品が自分の窓を持つ（普通の Win32 のボタンなど）ならその番号
+    cls: str = ""
 
     @property
     def center(self) -> tuple[int, int]:
@@ -189,7 +191,8 @@ class Snapshot:
             and not (kind in ("text", "image") and not name and not actions)
         if show:
             num = self._reg.number(key)
-            n = Node(num, key, kind, name, value, [s for s in states if s], rect, depth, password, actions, el)
+            n = Node(num, key, kind, name, value, [s for s in states if s], rect, depth, password, actions, el,
+                     int(_cached(el, P_HWND, 0) or 0), str(_cached(el, P_CLASS, "") or ""))
             self.nodes.append(n)
             self.by_num[num] = n
         if depth >= MAX_DEPTH:
@@ -276,7 +279,44 @@ class UiaError(Exception):
     pass
 
 
-def do_pattern(node: Node, action: str, text: str | None = None) -> None:
+PATTERN_TIMEOUT = 5.0
+
+
+def do_pattern(node: Node, action: str, text: str | None = None) -> str:
+    """部品を動かす。返り値は補足（空なら普通に済んだ）。
+
+    UIA の invoke は、押したボタンが「閉じるまで戻らない窓」を開くと、その窓が閉じるまで返らず、
+    その間ほかの問い合わせも詰まる（2026-12-20、保存の窓で 20 秒止まって時間切れ）。そこで
+    - 自分の窓を持つ普通のボタンは BM_CLICK を相手に置いてすぐ戻る（PostMessage）
+    - それ以外は別の糸で走らせ、5 秒で見切る
+    """
+    if action == "invoke" and node.hwnd and "button" in node.cls.lower():
+        from . import winapi as w
+        w.user32.PostMessageW(node.hwnd, 0x00F5, 0, 0)  # BM_CLICK
+        return "（ボタンに押す伝言を置きました）"
+    box: dict = {}
+
+    def run():
+        try:
+            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        except OSError:
+            pass
+        try:
+            _do_pattern(node, action, text)
+        except BaseException as e:  # noqa: BLE001
+            box["e"] = e
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(PATTERN_TIMEOUT)
+    if t.is_alive():
+        return "（相手が 5 秒たっても返事をしません。閉じるまで戻らない窓が開いた可能性があります）"
+    if "e" in box:
+        raise box["e"]
+    return ""
+
+
+def _do_pattern(node: Node, action: str, text: str | None = None) -> None:
     el = node.el
     try:
         if action == "invoke":

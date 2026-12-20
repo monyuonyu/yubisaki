@@ -271,6 +271,13 @@ class Session:
                     report.append(f"{head} → {how}。ただし{why}ので、ここで止めました")
                     break
                 new = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd not in before_windows]
+                if not new and op in ("click", "invoke", "double_click", "key"):
+                    # 伝言で押したときなどは、窓が少し遅れて出る（保存の窓は約 0.6 秒）。
+                    # 伝言なら 1 秒、ほかは 0.4 秒だけ見張る
+                    end_watch = time.monotonic() + (1.0 if "伝言" in how else 0.4)
+                    while not new and time.monotonic() < end_watch:
+                        time.sleep(0.05)
+                        new = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd not in before_windows]
                 if new:
                     rid2 = self._ref_for(new[0].hwnd, new[0].pid, new[0].start)
                     report.append(f"{head} → {how}。新しい窓 {rid2}「{new[0].title}」が出たので止めました")
@@ -301,6 +308,11 @@ class Session:
                     report.append("部品の木には変化がありません")
             except Exception as e:  # 窓が閉じた直後など
                 report.append(f"（後の読み取りに失敗: {e}）")
+        if live:
+            late = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd not in before_windows]
+            if late and not any("新しい窓" in r for r in report):
+                names = "、".join(f"{self._ref_for(i.hwnd, i.pid, i.start)}「{i.title}」" for i in late)
+                report.append(f"新しい窓が出ています: {names}")
         return f"{rid} 「{info.title}」 {'本番' if live else '試し'}\n" + "\n".join(report)
 
     def _node(self, snap, step):
@@ -391,8 +403,8 @@ class Session:
             if op == "click" and node is not None and not step.get("mouse"):
                 for act in ("invoke", "toggle", "select"):
                     if act in node.actions:
-                        uia.do_pattern(node, act)
-                        return f"UIA の {act} で押しました（ポインタは動かしていません）"
+                        extra = uia.do_pattern(node, act)
+                        return f"UIA の {act} で押しました（ポインタは動かしていません）{extra}"
             x, y = self._point(info, step, node)
             # 前面に出せなくても、押す点に対象の窓が見えていれば押す（押せば Windows が前面にする）
             if not w.bring_to_front(info.hwnd):
@@ -406,13 +418,13 @@ class Session:
         if op in ("invoke", "toggle", "select", "expand", "focus"):
             if node is None:
                 raise ToolError(f"{op} には ref が要ります")
-            uia.do_pattern(node, op)
-            return f"UIA の {op}"
+            extra = uia.do_pattern(node, op)
+            return f"UIA の {op}{extra}"
         if op == "set_value":
             if node is None:
                 raise ToolError("set_value には ref が要ります")
-            uia.do_pattern(node, "set_value", step.get("text", ""))
-            return "UIA で値を入れました（IME を通していません）"
+            extra = uia.do_pattern(node, "set_value", step.get("text", ""))
+            return f"UIA で値を入れました（IME を通していません）{extra}"
         if op == "type":
             text = step.get("text", "")
             self._front(info, node)
@@ -515,13 +527,22 @@ class Session:
         before = {i.hwnd for i in w.list_windows()}
         os.startfile(target)
         self.log("open_app", name=name, target=os.path.basename(target))
+        # 起動直後の仮の窓（スプラッシュ）が本物と入れ替わることがある（電卓など）ので、
+        # 新しい窓の顔ぶれが 0.6 秒変わらなくなってから返す
         end = time.monotonic() + 10
+        last, stable_since = None, None
         while time.monotonic() < end:
-            time.sleep(0.3)
+            time.sleep(0.2)
             new = [i for i in w.list_windows() if i.hwnd not in before]
-            if new:
-                i = new[0]
-                return f"起動しました: {self._ref_for(i.hwnd, i.pid, i.start)}「{i.title}」 {i.exe}"
+            key = tuple(sorted((i.hwnd, i.title) for i in new))
+            if new and key == last:
+                if time.monotonic() - stable_since >= 0.6:
+                    lines = [f"{self._ref_for(i.hwnd, i.pid, i.start)}「{i.title}」 {i.exe}" for i in new]
+                    return "起動しました: " + "、".join(lines)
+            else:
+                last, stable_since = key, time.monotonic()
+        if last:
+            return "起動しました（窓がまだ落ち着いていません。windows で確かめてください）"
         return "起動しましたが、10 秒以内に新しい窓が出ませんでした（windows で確かめてください）"
 
     @staticmethod

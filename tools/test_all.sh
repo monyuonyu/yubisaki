@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# 全部の試験: この機体で単体の試験、Windows の画面で通しの試験。
+set -uo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+fail=0
+python3 "$here/tests/run_unit.py" | tail -1 || fail=1
+for t in e2e_basic e2e_edge e2e_dialog; do
+  out=$("$here/tools/wrun.sh" "tests/$t.py" 180 2>&1)
+  echo "$t: $(grep '^結果' <<<"$out")"
+  grep '^FAIL' <<<"$out"
+  grep -q '^結果: \([0-9]*\)/\1 通過' <<<"$out" || fail=1
+done
+exit $fail

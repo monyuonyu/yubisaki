@@ -1,12 +1,15 @@
 """MCP サーバー（stdio、1行に1つの JSON-RPC）。公式 SDK は pydantic（中に dll）を含むので使わない。"""
 from __future__ import annotations
 
+import datetime
+import faulthandler
 import json
+import os
 import sys
 import traceback
 
 from . import __version__
-from .session import Session, ToolError, image_b64
+from .session import Session, ToolError, _log_dir, image_b64
 
 PROTOCOL = "2025-06-18"
 
@@ -88,6 +91,18 @@ class Server:
 
     def call(self, name: str, args: dict) -> dict:
         s = self._sess()
+        # 1つの呼び出しが 60 秒を超えたら、その時点の全部の糸の処理の場所を記録に書く（固まりの調査用）
+        hang = open(os.path.join(_log_dir(), "hang.txt"), "a", encoding="utf-8")
+        hang.write(f"\n=== {name} {datetime.datetime.now().isoformat(timespec='seconds')}\n")
+        hang.flush()
+        faulthandler.dump_traceback_later(60, exit=False, file=hang)
+        try:
+            return self._call(s, name, args)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+            hang.close()
+
+    def _call(self, s, name: str, args: dict) -> dict:
         try:
             if name == "windows":
                 return _text(s.windows())
