@@ -373,13 +373,19 @@ def send_keys(seq: list[tuple[int, bool]]) -> None:
 
 
 def send_unicode(text: str) -> None:
-    """文字をそのまま送る（KEYEVENTF_UNICODE）。IME を通らないので日本語もそのまま入る。"""
-    data = text.encode("utf-16-le")
-    units = [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
+    """文字をそのまま送る（KEYEVENTF_UNICODE）。IME を通らないので日本語もそのまま入る。
+    改行は Shift+Enter で送る（チャットのアプリで Enter だと送信されるため。メモ帳などでは普通の改行になる）。
+    """
     inputs = []
-    for u in units:
-        inputs.append(_key(0, False, scan=u, unicode=True))
-        inputs.append(_key(0, True, scan=u, unicode=True))
+    for ch in text.replace("\r\n", "\n").replace("\r", "\n"):
+        if ch == "\n":
+            inputs += [_key(0x10, False), _key(0x0D, False), _key(0x0D, True), _key(0x10, True)]
+            continue
+        data = ch.encode("utf-16-le")
+        for i in range(0, len(data), 2):
+            u = int.from_bytes(data[i:i + 2], "little")
+            inputs.append(_key(0, False, scan=u, unicode=True))
+            inputs.append(_key(0, True, scan=u, unicode=True))
     _send(inputs)
 
 

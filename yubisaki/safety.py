@@ -33,20 +33,21 @@ _DENY_RE = [re.compile(p, re.I) for p in DENY_TEXT]
 # 聞く: 部品の名前や説明に出たら確認する言葉
 RISK_WORDS_EN = [
     "send", "submit", "delete", "remove", "erase", "pay", "purchase", "buy", "order", "checkout", "transfer",
-    "publish", "post", "share", "invite", "grant", "allow", "permission", "approve", "confirm", "sign out",
-    "log out", "uninstall", "reset", "format", "overwrite", "replace", "discard", "unsubscribe", "cancel subscription",
+    "publish", "post", "share", "invite", "grant", "permission", "approve", "sign out",
+    "log out", "uninstall", "reset", "format", "overwrite", "discard", "unsubscribe", "cancel subscription",
     "deploy", "merge", "push", "empty trash", "empty recycle", "close account",
 ]
 RISK_WORDS_JA = [
-    "送信", "送る", "削除", "消去", "完全に", "支払", "購入", "注文", "決済", "確定", "振込", "振り込", "送金",
+    "送信", "送る", "削除", "消去", "完全に", "支払", "購入", "注文", "決済", "振込", "振り込", "送金",
     "公開", "投稿", "共有", "招待", "権限", "許可", "承認", "退会", "解約", "初期化", "フォーマット", "上書き",
-    "置き換え", "破棄", "ゴミ箱を空", "アンインストール", "サインアウト", "ログアウト", "申し込", "申込", "契約",
-    "返信", "転送", "発注", "登録する", "変更を保存", "適用",
+    "破棄", "ゴミ箱を空", "アンインストール", "サインアウト", "ログアウト", "申し込", "申込", "契約",
+    "返信", "転送", "発注", "登録する",
 ]
 _EN_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in RISK_WORDS_EN) + r")\b", re.I)
 
 # 危ないキー（Valen 版＋）
-RISK_KEYS = {"delete", "shift+delete", "ctrl+w", "ctrl+q", "alt+f4", "ctrl+enter", "ctrl+shift+delete",
+# Delete・Ctrl+W・Alt+F4 は日常の操作で、取り消しが効くかアプリが聞き直すので入れない（確認に慣れてしまうと本当の確認が効かない）
+RISK_KEYS = {"shift+delete", "ctrl+enter", "ctrl+shift+delete",
              "win+r", "win+x", "ctrl+shift+esc", "win+l", "ctrl+alt+delete", "win+d"}
 
 _SECRET_RE = [
@@ -105,8 +106,6 @@ def check_step(op: str, *, text: str = "", key: str = "", target_name: str = "",
                 return Verdict("deny", f"危ないコマンドに見える文字は打ちません（{r.pattern}）")
         if any(r.search(text) for r in _SECRET_RE):
             return Verdict("ask", "秘密の情報（鍵・カード番号など）らしい文字を入れようとしています")
-        if "\n" in text or "\r" in text:
-            return Verdict("ask", "複数行の文字です（途中の改行で送信されることがあります）")
     if key:
         k = key.lower().replace(" ", "")
         if k in RISK_KEYS:
@@ -115,8 +114,4 @@ def check_step(op: str, *, text: str = "", key: str = "", target_name: str = "",
         w = risky_word(source)
         if w and op in ("click", "invoke", "toggle", "select", "key", "double_click", "drag"):
             return Verdict("ask", f"{label}に「{w}」とあります: {source[:80]}")
-    if op in ("type", "set_value"):
-        w = risky_word(note)
-        if w:
-            return Verdict("ask", f"操作の説明に「{w}」とあります: {note[:80]}")
     return OK

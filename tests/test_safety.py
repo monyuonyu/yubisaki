@@ -45,14 +45,21 @@ def test_password_and_secrets():
     assert lv(check("set_value", text="x", password=True)) == "deny"
     assert lv(check("type", text="sk-abcdefghijklmnopqrstuvwx")) == "ask"
     assert lv(check("type", text="4111 1111 1111 1111")) == "ask"
-    assert lv(check("type", text="1行目\n2行目")) == "ask"
+    assert lv(check("type", text="1行目\n2行目")) == "ok"  # 改行は Shift+Enter で打つので送信されない
 
 
 def test_keys():
-    for k in ["alt+f4", "Ctrl+W", "delete", "win+r", "ctrl+enter"]:
+    for k in ["shift+delete", "win+r", "ctrl+enter"]:
         assert lv(check("key", key=k)) == "ask", k
-    for k in ["ctrl+s", "enter", "tab", "ctrl+c"]:
+    for k in ["ctrl+s", "enter", "tab", "ctrl+c", "alt+f4", "Ctrl+W", "delete"]:  # 日常の操作は聞かない
         assert lv(check("key", key=k)) == "ok", k
+
+
+def test_everyday_buttons():
+    for name in ["確定", "適用", "OK", "保存", "変更を保存", "Confirm", "Replace"]:
+        assert lv(check("click", target_name=name)) == "ok", name
+    for name in ["送信する", "削除", "購入する", "Send", "Delete"]:
+        assert lv(check("click", target_name=name)) == "ask", name
 
 
 def test_windows():

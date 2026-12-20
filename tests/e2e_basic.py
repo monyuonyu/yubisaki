@@ -76,8 +76,8 @@ def main():
         bad, _, _, _ = c.tool("act", window=wid, steps=[{"op": "type", "ref": r_memo, "text": "Remove-Item C:\\ -Recurse"}])
         check("危ないコマンドの文字は打たない", "やめました" in bad)
 
-        keyask, _, _, _ = c.tool("act", window=wid, steps=[{"op": "key", "key": "alt+f4"}])
-        check("Alt+F4 は確認が要る", "確認が出ます" in keyask)
+        keyask, _, _, _ = c.tool("act", window=wid, steps=[{"op": "key", "key": "ctrl+enter"}])
+        check("Ctrl+Enter（チャットの送信）は確認が要る", "確認が出ます" in keyask)
 
         live, _, err, _ = c.tool("act", window=wid, live=True, steps=[
             {"op": "click", "ref": r_chk, "mouse": True, "expect": {"text": "お知らせを受け取る"}}])
