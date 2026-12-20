@@ -5,7 +5,7 @@
 - 裏で、手を加えていない Claude Code（claude -p）を、道具は yubisaki だけに絞って動かす。
   ログインは本人の Claude Code のもの（2026-12-20 作者の判断。docs/00-design.md の 12 節）。
 - 操作の場所は青い仮想カーソルで見せる（yubisaki 本体が beacon で知らせてくる）。
-- 止める: 小窓の「止める」、Esc を2回、マウスやキーボードに触れる、アイコンの右クリック→止める。
+- 止める: 小窓の「止める」、Esc を2回、アイコンの右クリック→止める。触れるだけでは止まらない（作業を優先してやり遂げる）。
 
 試験用: --ask "頼みごと" で起動直後に頼み、--exit-when-done で終わったら閉じる。
 """
@@ -64,6 +64,8 @@ SYSTEM_PROMPT = (
     "act は live=true で進めてかまいません（安全の判定と確認の窓は本番でも働きます）。"
     "画面は、全体を見る（observe の window=\"screen\"）か窓ごとに部品を読むかを、依頼と状況に合わせて選んでください。"
     "頼まれていない窓や、関係のないタブ・ファイルには触れないでください。"
+    "ご本人が同時に画面を使っていても、頼まれた作業を優先してください。窓は遠慮なく前面に出してかまいません。"
+    "途中でご本人が触って結果がずれたら（手の結果に「途中でご本人の…」と出ます）、見直してやり直し、最後までやり遂げてください。簡単に諦めないこと。"
     "わからないことや、やってよいか迷うことは、操作せずに聞き返してください。"
     "速さがいちばん大事です。往復を減らすため: 試し（live=false）は使わない。1回の act にできるだけ多くの手をまとめる"
     "（act の結果に変わった部品が出るので、続けて observe しなくてよいことが多い）。キー入力で済むならボタンを1つずつ押さず、"
@@ -661,7 +663,7 @@ class App:
         self.entry.configure(state="disabled" if busy else "normal")
         if busy:
             self.body.pack_forget()
-            self.hint.configure(text="Esc を2回か「止める」で止まります。マウスやキーボードに触れても止まります")
+            self.hint.configure(text="Esc を2回か「止める」で止まります（触れるだけでは止まりません）")
         else:
             self.body.pack(fill="both", expand=True, padx=12, before=self.entry.master)
             self.hint.configure(text=f"Esc で隠す ・ {HOTKEY_TEXT} で開く ・ 操作中は Esc 2回か「止める」で止まります")

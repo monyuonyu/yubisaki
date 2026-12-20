@@ -415,9 +415,10 @@ def mouse_move(x: int, y: int) -> None:
 
 def mouse_click(x: int, y: int, button: str = "left", count: int = 1) -> None:
     down, up = MOUSE_FLAGS[button]
-    mouse_move(x, y)
-    for _ in range(count):
-        _send([_mouse(down), _mouse(up)])
+    ax, ay = _abs(x, y)
+    move = _mouse(0x1 | 0x8000 | 0x4000, ax, ay)
+    # 移動と押下を1回の SendInput で送る（間に人のマウスの動きが割り込めない）
+    _send([move] + [_mouse(down), _mouse(up)] * count)
 
 
 def mouse_drag(x1: int, y1: int, x2: int, y2: int, button: str = "left", steps: int = 12) -> None:

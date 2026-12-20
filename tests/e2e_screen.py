@@ -44,6 +44,12 @@ def main():
         send_xy = phys_of(tree, "button", "支払う")
         check("部品の画面の位置が取れる", None not in (name_xy, push_xy, send_xy), tree[:400])
         c.tool("act", window=wid, live=True, steps=[{"op": "focus", "ref": ref_of(tree, "edit", "お名前")}], quiet=True)
+        # 部品に入るだけでは窓が前に出ないことがある（12/20、Claude の窓が上に残った）ので、前面にも出す
+        sys.path.insert(0, os.path.dirname(HERE))
+        from yubisaki import winapi as w
+        for i in w.list_windows():
+            if i.title == "試験の窓":
+                w.bring_to_front(i.hwnd)
         time.sleep(0.3)
 
         text, imgs, err, ms = c.tool("observe", window="screen", quiet=True)

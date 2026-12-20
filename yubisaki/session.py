@@ -297,6 +297,14 @@ class Session:
                 hwnd = w.window_at(*pt) if pt else w.foreground()
                 if pt:
                     was = self._layout_at(*pt)
+                    if was and was[0] != hwnd and w.user32.IsWindow(was[0]):
+                        # ご本人が別の窓を前に出しただけなら、撮ったときの窓を前面に戻して続ける。
+                        # 窓そのものが動いていたら、点がずれるので戻さない（撮り直す）
+                        rect = next((r for h, _, r in getattr(self, "screen_layout", []) if h == was[0]), None)
+                        if rect and tuple(w.window_rect(was[0])) == tuple(rect):
+                            w.bring_to_front(was[0])
+                            time.sleep(0.12)
+                            hwnd = w.window_at(*pt)
                     if was and was[0] != hwnd:
                         now = w.window_text(hwnd) if hwnd else "（なし）"
                         report.append(f"{n}. 撮ったときと、その場所の窓が変わっています（撮影時「{was[1]}」→ 今「{now}」）。"
@@ -337,12 +345,16 @@ class Session:
                 else:
                     beacon.say(label)
                 try:
+                    self._steady()
                     if op == "type":
                         if pt:  # 打つ場所を指したときは、そこをクリックしてから打つ
                             w.mouse_click(*pt)
                             time.sleep(0.15)
                         elif w.foreground() != hwnd:
-                            raise ToolError("前面の窓が変わりました")
+                            w.bring_to_front(hwnd)  # ご本人が別の窓を前に出しても、戻して続ける
+                            time.sleep(0.1)
+                            if w.foreground() != hwnd:
+                                raise ToolError("前面の窓を戻せませんでした")
                         how = self._type_front(st)
                     else:
                         how = self._run_step(info, st, None)
@@ -354,6 +366,9 @@ class Session:
                 if why:
                     report.append(f"{head} → {how}。ただし{why}ので、ここで止めました")
                     break
+                touch = self.guard.take_touch()
+                if touch:
+                    how += f"（途中でご本人の{touch}。撮り直して確かめ、ずれていたらやり直してください）"
                 report.append(f"{head} → {how}")
         finally:
             if live:
@@ -370,8 +385,8 @@ class Session:
             raise ToolError(f"停止中です（{self.guard.stop_reason}）。続けるには resume を呼んでください（ご本人の確認が出ます）")
         if not self.hooks_ok or not self.guard.alive():
             raise ToolError("見張りのフックが動いていないので、本当の操作はしません")
-        if w.user_holding_modifier():
-            raise ToolError("いま Shift・Ctrl・Alt・Win のどれかが押されています。離してからにします")
+        if w.user_holding_modifier() and not self.guard.wait_idle(0.2, 8):
+            raise ToolError("Shift・Ctrl・Alt・Win のどれかが押されたままです。離してからにします")
 
     def _confirm(self, title: str, what: str, reason: str, note: str, answer: bool = False):
         """ご本人に確認の窓を出す。answer=True なら 'yes'/'no'/'timeout' を、でなければ許可されたかを返す。"""
@@ -419,11 +434,7 @@ class Session:
         """場所を指さずに、前面の窓へ文字を打つ（直前のクリックで入れ先が決まっている前提）。"""
         text = st.get("text", "")
         for i in range(0, len(text), TYPE_CHUNK):
-            if w.user_holding_modifier():
-                raise ToolError("Shift・Ctrl・Alt・Win が押されたので止めました")
-            why = self.guard.interrupted()
-            if why:
-                raise ToolError(f"{why}ので止めました")
+            self._steady()
             w.send_unicode(text[i:i + TYPE_CHUNK])
         return f"{len(text)} 字を打ちました"
 
@@ -477,6 +488,7 @@ class Session:
                     break
                 self._show(info, step, node)
                 try:
+                    self._steady()
                     how = self._run_step(info, step, node)
                 except (ToolError, uia.UiaError, w.InputBlocked) as e:
                     report.append(f"{head} → 失敗: {e}")
@@ -486,6 +498,9 @@ class Session:
                 if why:
                     report.append(f"{head} → {how}。ただし{why}ので、ここで止めました")
                     break
+                touch = self.guard.take_touch()
+                if touch:
+                    how += f"（途中でご本人の{touch}。結果を確かめ、ずれていたらやり直してください）"
                 new = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd not in before_windows]
                 if not new and op in ("click", "invoke", "double_click", "key"):
                     # 伝言で押したときなどは、窓が少し遅れて出る（保存の窓は約 0.6 秒）。
@@ -659,8 +674,8 @@ class Session:
             if not w.bring_to_front(info.hwnd):
                 time.sleep(0.05)
             self._check_point(info, x, y)
-            if w.user_holding_modifier():
-                raise ToolError("Shift・Ctrl・Alt・Win が押されているので、クリックしません")
+            if w.user_holding_modifier() and not self.guard.wait_idle(0.2, 8):
+                raise ToolError("Shift・Ctrl・Alt・Win が押されたままなので、クリックしません")
             btn = "right" if op == "right_click" else "left"
             w.mouse_click(x, y, btn, 2 if op == "double_click" else 1)
             return f"マウスで ({x},{y}) を{'ダブル' if op == 'double_click' else ''}クリックしました"
@@ -680,13 +695,13 @@ class Session:
             if node is not None:
                 uia.do_pattern(node, "focus")
             for i in range(0, len(text), TYPE_CHUNK):
+                self._steady()
                 fg = w.foreground()
                 if not fg or w.window_pid(fg) != info.pid:
-                    raise ToolError(f"入力の途中で前面の窓が替わったので止めました（{i} 字まで）")
-                if w.user_holding_modifier():
-                    raise ToolError(f"Shift・Ctrl・Alt・Win が押されたので止めました（{i} 字まで）")
-                if self.guard.interrupted():
-                    raise ToolError(f"{self.guard.interrupted()}ので止めました（{i} 字まで）")
+                    # ご本人が別の窓を前に出しても、頼まれた作業を優先して前面に戻して続ける
+                    self._front(info, node)
+                    if node is not None:
+                        uia.do_pattern(node, "focus")
                 w.send_unicode(text[i:i + TYPE_CHUNK])
                 time.sleep(0.015)
             # キーボードの入力は相手が後から処理する。次の手が UIA だと先に効いてしまい、
@@ -725,8 +740,8 @@ class Session:
             w.bring_to_front(info.hwnd)
             self._check_point(info, x1, y1)
             self._check_point(info, x2, y2)
-            if w.user_holding_modifier():
-                raise ToolError("Shift・Ctrl・Alt・Win が押されているので、ドラッグしません")
+            if w.user_holding_modifier() and not self.guard.wait_idle(0.2, 8):
+                raise ToolError("Shift・Ctrl・Alt・Win が押されたままなので、ドラッグしません")
             w.mouse_drag(x1, y1, x2, y2)
             return f"({x1},{y1}) から ({x2},{y2}) へドラッグしました"
         if op == "scroll":
@@ -897,6 +912,15 @@ class Session:
                 return new[0]
             time.sleep(0.1)
         return None
+
+    def _steady(self) -> None:
+        """止める指示なら止める。ご本人が触っている最中なら、手が止むのを少し待つ（諦めない）。"""
+        why = self.guard.interrupted()
+        if why:
+            raise ToolError(f"{why}ので止めました")
+        self.guard.wait_idle(0.3, 5)
+        if self.guard.interrupted():
+            raise ToolError(f"{self.guard.interrupted()}ので止めました")
 
     def _check_interrupt(self) -> None:
         why = self.guard.interrupted()

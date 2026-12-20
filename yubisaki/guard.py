@@ -2,7 +2,8 @@
 
 - 自分が送った入力には印（winapi.MARK）が付いているので、印の無い入力＝人の入力（Anil-matcha 版）。
 - Esc を 1 秒以内に 2 回 → 停止（再開はご本人の確認が要る）。
-- 操作の最中に人がキーを押す・クリックする・マウスを大きく動かす → その操作を中断。
+- 操作の最中に人が触っても止めない（2026-12-20 作者「多少触ったところでリトライしてほしい。簡単に諦めないで」）。
+  触った時刻を覚えておき、手を出す前に人の手が止むのを少し待ち、触られた手には印を付けて返す（確かめてやり直す）。
 - フックは聞くだけで、入力を横取りしない（ThinkFlowLab 版のように Esc を奪わない）。
 - Python の処理が遅いと Windows がフックを黙って外すので、受けた処理は最小にし、
   印付きの「動かない移動」を送って届くかで生きているかを確かめる。
@@ -34,7 +35,9 @@ class Guard:
         self.stopped = False          # Esc 2回で立つ。resume で確認して下ろす
         self.stop_reason = ""
         self._busy = False            # 操作の最中か
-        self._interrupted = ""        # 最中に人が触ったら理由が入る
+        self._interrupted = ""        # 止める理由（Esc 2回・stop）
+        self._touched = ""            # 最中に人が触ったら理由が入る（止めない）
+        self._last_human = 0.0        # 人の入力が最後にあった時刻
         self._last_esc = 0.0
         self._anchor = None
         self._last_marked = 0.0       # 印付きの入力が最後に届いた時刻（生きている確かめ）
@@ -86,9 +89,9 @@ class Guard:
                         self.stop_reason = "Esc が 2 回押されました"
                         self._interrupted = self._interrupted or "Esc が押されました"
                     self._last_esc = now
-                if self._busy and not self._interrupted:
-                    self._interrupted = (f"操作の途中で、キーボードが押されました"
-                                         f"（vk=0x{k.vkCode:02X} flags=0x{k.flags:X} extra=0x{k.dwExtraInfo:X}）")
+                self._last_human = now
+                if self._busy and not self._touched:
+                    self._touched = f"キーボードが押されました（vk=0x{k.vkCode:02X}）"
         return w.user32.CallNextHookEx(None, code, wparam, lparam)
 
     def _on_mouse(self, code, wparam, lparam):
@@ -97,14 +100,18 @@ class Guard:
             if m.dwExtraInfo == w.MARK:
                 self._last_marked = time.monotonic()
                 self._anchor = (m.pt.x, m.pt.y)
-            elif self._busy and not self._interrupted:
-                if wparam in MOUSE_BUTTON_DOWNS:
-                    self._interrupted = "操作の途中で、マウスがクリックされました"
-                elif wparam == WM_MOUSEMOVE:
-                    if self._anchor is None:
-                        self._anchor = (m.pt.x, m.pt.y)
-                    elif abs(m.pt.x - self._anchor[0]) + abs(m.pt.y - self._anchor[1]) > MOVE_THRESHOLD:
-                        self._interrupted = "操作の途中で、マウスが動かされました"
+            elif wparam in MOUSE_BUTTON_DOWNS:
+                self._last_human = time.monotonic()
+                if self._busy and not self._touched:
+                    self._touched = "マウスがクリックされました"
+            elif wparam == WM_MOUSEMOVE:
+                if self._anchor is None:
+                    self._anchor = (m.pt.x, m.pt.y)
+                elif abs(m.pt.x - self._anchor[0]) + abs(m.pt.y - self._anchor[1]) > MOVE_THRESHOLD:
+                    self._last_human = time.monotonic()
+                    self._anchor = (m.pt.x, m.pt.y)
+                    if self._busy and not self._touched:
+                        self._touched = "マウスが動かされました"
         return w.user32.CallNextHookEx(None, code, wparam, lparam)
 
     # ---------------------------------------------------------------- 外から
@@ -126,9 +133,27 @@ class Guard:
         return False
 
     def begin(self) -> None:
-        self._interrupted = ""
+        if not self.stopped:
+            self._interrupted = ""
+        self._touched = ""
         self._anchor = None
         self._busy = True
+
+    def take_touch(self) -> str:
+        """この手のあいだに人が触ったか（読んだら消す）。"""
+        t, self._touched = self._touched, ""
+        return t
+
+    def wait_idle(self, idle: float = 0.4, limit: float = 6.0) -> bool:
+        """人の手が idle 秒止むまで待つ（最長 limit 秒）。止めるよう言われたら False。"""
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            if self.stopped:
+                return False
+            if time.monotonic() - self._last_human >= idle and not w.user_holding_modifier():
+                return True
+            time.sleep(0.05)
+        return not self.stopped
 
     def end(self) -> None:
         self._busy = False
