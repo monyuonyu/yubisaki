@@ -336,7 +336,7 @@ class Session:
                 label = self._screen_label(op, name, kind, st)
                 if verdict.level == "ask" and not self._confirm(info.title, label, verdict.reason,
                                                                 step.get("note") or note):
-                    report.append(f"{head} → ご本人が許可しませんでした。ここで止めます")
+                    report.append(f"{head} → 行っていません（確認でご本人の許可が得られませんでした）。ここで止めます")
                     break
                 if not self._budget_ok(info.title):
                     report.append(f"{head} → 手数の上限で止めました")
@@ -476,7 +476,8 @@ class Session:
                     ans = self._confirm(info.title, self._human(step, node), verdict.reason,
                                         step.get("note") or note, answer=True)
                     if ans != "yes":
-                        report.append(f"{head} → ご本人が許可しませんでした（{ans}）。ここで止めます")
+                        report.append(f"{head} → 行っていません（確認でご本人の許可が得られませんでした: "
+                                      f"{ {'no': '断られました', 'timeout': '答えが無いまま時間切れ'}.get(ans, ans)}）。ここで止めます")
                         break
                 if not self._budget_ok(info.title):
                     report.append(f"{head} → 手数の上限で止めました")

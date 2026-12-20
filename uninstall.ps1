@@ -1,4 +1,4 @@
-﻿# yubisaki を外す: Claude Code の登録を消し、%LOCALAPPDATA%\yubisaki の app と venv を消す（記録 log は残す）
+﻿# yubisaki を外す: Claude Code の登録を消し、%LOCALAPPDATA%\yubisaki の app・venv・runtime を消す（記録 log は残す）
 $dst = Join-Path $env:LOCALAPPDATA "yubisaki"
 # 動いている常駐アプリを止める（app.json に書いた番号と起動時刻が合うものだけ）
 function Stop-YubisakiApp($dst) {
@@ -15,5 +15,5 @@ function Stop-YubisakiApp($dst) {
 Stop-YubisakiApp $dst
 Remove-Item (Join-Path ([Environment]::GetFolderPath("Startup")) "yubisaki.lnk") -ErrorAction SilentlyContinue
 if (Get-Command claude -ErrorAction SilentlyContinue) { & claude mcp remove yubisaki -s user }
-foreach ($d in @("app", "venv")) { $p = Join-Path $dst $d; if (Test-Path $p) { Remove-Item -Recurse -Force $p } }
+foreach ($d in @("app", "venv", "runtime")) { $p = Join-Path $dst $d; if (Test-Path $p) { Remove-Item -Recurse -Force $p } }
 Write-Host "外しました（記録は $dst\log に残っています）"

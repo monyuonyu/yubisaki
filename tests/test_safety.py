@@ -82,6 +82,10 @@ def test_windows():
     assert lv(win("x.exe", "c", "t", None, 0x2000)) == "ask"
     assert lv(win("claude.exe", "c", "Claude", 0x2000, 0x2000)) == "ok"  # Claude の窓は触ってよい（許可の部品だけ聞く）
     assert lv(win("pythonw.exe", "TkTopLevel", "yubisaki の確認 ― x", 0x2000, 0x2000)) == "deny"
+    assert lv(win("pythonw.exe", "TkTopLevel", "yubisaki", 0x2000, 0x2000)) == "deny"  # 常駐の小窓
+    # 名前に yubisaki が入ったフォルダやファイルの窓は、ほかの窓と同じ（12/20 に拒んでいた）
+    assert lv(win("explorer.exe", "CabinetWClass", "yubisaki-0.1.0-windows-x64", 0x2000, 0x2000)) == "ok"
+    assert lv(win("notepad.exe", "Notepad", "yubisaki のメモ.txt - メモ帳", 0x2000, 0x2000)) == "ok"
 
 
 def test_claude_permission():

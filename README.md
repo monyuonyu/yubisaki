@@ -43,7 +43,18 @@ Claude Code に、Windows の画面を操作させる道具です。頭は Claud
 
 ## 入れ方
 
-要るものは、Windows 11、[python.org](https://www.python.org/) の Python 3.11 以上（`winget install Python.Python.3.13`）、ログイン済みの [Claude Code](https://claude.com/claude-code) です。
+要るものは、Windows 11 と、ログイン済みの [Claude Code](https://claude.com/claude-code) です。Python は同梱しているので入れなくてかまいません。
+
+1. [Releases](https://github.com/monyuonyu/yubisaki/releases) から `yubisaki-<版>-windows-x64.zip` を落とし、展開します。
+2. 展開したフォルダで PowerShell を開き、次を実行します。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+`%LOCALAPPDATA%\yubisaki` に本体と同梱の Python（runtime）を写します。Claude Code に MCP として登録し、常駐の小窓をスタートアップに置きます。外すときは `uninstall.ps1` です。
+
+リポジトリから入れることもできます（開発用）。その場合は [python.org](https://www.python.org/) の Python 3.11 以上（`winget install Python.Python.3.13`）が要り、専用の venv を作ります。
 
 ```powershell
 git clone https://github.com/monyuonyu/yubisaki
@@ -51,13 +62,13 @@ cd yubisaki
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-`%LOCALAPPDATA%\yubisaki` に本体と専用の venv（中身は comtypes だけ）を作ります。Claude Code に MCP として登録し、常駐の小窓をスタートアップに置きます。外すときは `uninstall.ps1` です。
+配布の zip は `tools\build_dist.ps1` で作ります。
 
 小窓の右クリックで、モデル（Sonnet が既定・Opus・Haiku）を選べます。
 
 ### スマート アプリ コントロールについて
 
-スマート アプリ コントロールがオンの Windows では、署名の無い exe や dll は止められます。yubisaki は、署名済みの Python 本体・標準の部品・Python だけで書かれた comtypes だけで動くので、止められません。exe に固めないのはこのためです。
+スマート アプリ コントロールがオンの Windows では、署名の無い exe や dll は止められます。yubisaki は、署名済みの Python 本体・標準の部品（tkinter と Tcl/Tk を含む）・Python だけで書かれた comtypes だけで動くので、止められません。配布の zip を作るときに、同梱の exe・dll が全部署名付きであることを確かめています。exe に固めないのはこのためです。
 
 ## 道具（MCP）
 

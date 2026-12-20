@@ -105,7 +105,10 @@ def check_window(exe: str, cls: str, title: str, integrity: int | None, own: int
     """窓そのものに入力してよいか。"""
     if is_terminal(exe, cls):
         return Verdict("ask", f"端末の窓（{exe}）に入力します（コマンドは Claude Code の CLI で動かすほうが確か）")
-    if any(title.startswith(t) for t in SELF_TITLES):
+    # 題名だけで見ると、名前に yubisaki が入ったフォルダ（エクスプローラーの窓）まで拒んでしまった（12/20）。
+    # yubisaki の窓は tkinter（クラス Tk…）で、Python のプロセスが作る
+    if any(title.startswith(t) for t in SELF_TITLES) and (
+            cls.startswith("Tk") or exe.lower() in ("python.exe", "pythonw.exe")):
         return Verdict("deny", "yubisaki 自身の窓には入力しません")
     if integrity is None:
         return Verdict("ask", "相手の権限が読めない窓（管理者の窓かもしれない）に入力します")

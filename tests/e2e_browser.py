@@ -76,9 +76,15 @@ def main():
         p_text, p_input, p_ce = got["text"], got["input"], got["ce"]
 
         # 1) ページ本体をクリックしてから打つ → 打たずに返す
+        # 新しい窓は焦点がアドレスバー（入力欄）にあり、ページを押しても移るのが遅れることがある。
+        # 焦点がページ本体へ移ったのを確かめてから打たせる（アドレスバーへ打つのは正しい動き）
+        for _ in range(10):
+            w.mouse_click(*p_text)
+            time.sleep(0.4)
+            if not uia.focus_editable()[0]:
+                break
         out, _, _, _ = c.tool("act", window="screen", live=True,
-                              steps=[{"op": "click", "x": p_text[0], "y": p_text[1], "coords": "screen"},
-                                     {"op": "type", "text": "os"}])
+                              steps=[{"op": "type", "text": "os"}])
         check("入力欄の外には打たない", "入力欄にカーソルがありません" in out, out)
         time.sleep(0.3)
         check("ページにキーが届いていない", "外へ" not in w.window_text(hw), w.window_text(hw))

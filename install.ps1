@@ -18,36 +18,46 @@ $src = Join-Path $PSScriptRoot "yubisaki"
 $dst = Join-Path $env:LOCALAPPDATA "yubisaki"
 Write-Host "yubisaki を入れます: $dst"
 
-# 1) Python（python.org の署名済み、3.11 以上）。スマート アプリ コントロールに止められないよう、署名を確かめる
-$py = $null
-try { $py = (& py -3 -c "import sys; print(sys.executable)" 2>$null) } catch {}
-if (-not $py) { try { $py = (& python -c "import sys; print(sys.executable)" 2>$null) } catch {} }
-if (-not $py -or $py -like "*WindowsApps*") {
-  Write-Host "Python 3.11 以上（python.org 版）が見つかりません。次で入れてから、もう一度実行してください:" -ForegroundColor Yellow
-  Write-Host "  winget install Python.Python.3.13"
-  exit 1
-}
-$ver = & $py -c "import sys; print('%d.%d' % sys.version_info[:2])"
-if ([version]$ver -lt [version]"3.11") { Write-Host "Python $ver は古いです（3.11 以上が要ります）" -ForegroundColor Yellow; exit 1 }
-$sig = (Get-AuthenticodeSignature $py).Status
-Write-Host "Python $ver ($py) 署名: $sig"
-if ($sig -ne "Valid") { Write-Host "署名の無い Python は、スマート アプリ コントロールに止められることがあります" -ForegroundColor Yellow }
-
-# 2) 本体を写す
+# 1)〜3) Python と本体。配布の zip なら同梱の runtime（埋め込み用 Python＋tkinter＋comtypes）を使い、
+#         Python を入れなくてよい。リポジトリから入れるときは python.org の Python で専用の venv を作る
+$bundled = Join-Path $PSScriptRoot "runtime\pythonw.exe"
 Stop-YubisakiApp $dst
 New-Item -ItemType Directory -Force (Join-Path $dst "app") | Out-Null
 $app = Join-Path $dst "app\yubisaki"
 if (Test-Path $app) { Remove-Item -Recurse -Force $app }
 Copy-Item -Recurse $src $app
 Get-ChildItem $app -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
-
-# 3) 専用の venv に comtypes だけを入れる（中に dll を含む部品は入れない）
-$venv = Join-Path $dst "venv"
-if (-not (Test-Path (Join-Path $venv "Scripts\python.exe"))) { & $py -m venv $venv }
-$vpy = Join-Path $venv "Scripts\python.exe"
-& $vpy -m pip install --quiet --disable-pip-version-check "comtypes==1.5.0"
-$native = Get-ChildItem (Join-Path $venv "Lib\site-packages") -Recurse -Include *.pyd, *.dll -ErrorAction SilentlyContinue
-if ($native) { Write-Host "注意: venv に dll が入っています（スマート アプリ コントロールに止められるかもしれません）:" -ForegroundColor Yellow; $native | % { "  " + $_.FullName } }
+if (Test-Path $bundled) {
+  $rt = Join-Path $dst "runtime"
+  if (Test-Path $rt) { Remove-Item -Recurse -Force $rt }
+  Copy-Item -Recurse (Join-Path $PSScriptRoot "runtime") $rt
+  $vpy = Join-Path $rt "python.exe"
+  $pyw = Join-Path $rt "pythonw.exe"
+  $sig = (Get-AuthenticodeSignature $pyw).Status
+  Write-Host "同梱の Python を使います（$rt、署名: $sig）"
+} else {
+  $py = $null
+  try { $py = (& py -3 -c "import sys; print(sys.executable)" 2>$null) } catch {}
+  if (-not $py) { try { $py = (& python -c "import sys; print(sys.executable)" 2>$null) } catch {} }
+  if (-not $py -or $py -like "*WindowsApps*") {
+    Write-Host "Python 3.11 以上（python.org 版）が見つかりません。配布の zip（runtime 入り）を使うか、次で入れてから、もう一度実行してください:" -ForegroundColor Yellow
+    Write-Host "  winget install Python.Python.3.13"
+    exit 1
+  }
+  $ver = & $py -c "import sys; print('%d.%d' % sys.version_info[:2])"
+  if ([version]$ver -lt [version]"3.11") { Write-Host "Python $ver は古いです（3.11 以上が要ります）" -ForegroundColor Yellow; exit 1 }
+  $sig = (Get-AuthenticodeSignature $py).Status
+  Write-Host "Python $ver ($py) 署名: $sig"
+  if ($sig -ne "Valid") { Write-Host "署名の無い Python は、スマート アプリ コントロールに止められることがあります" -ForegroundColor Yellow }
+  # 専用の venv に comtypes だけを入れる（中に dll を含む部品は入れない）
+  $venv = Join-Path $dst "venv"
+  if (-not (Test-Path (Join-Path $venv "Scripts\python.exe"))) { & $py -m venv $venv }
+  $vpy = Join-Path $venv "Scripts\python.exe"
+  $pyw = Join-Path $venv "Scripts\pythonw.exe"
+  & $vpy -m pip install --quiet --disable-pip-version-check "comtypes==1.5.0"
+  $native = Get-ChildItem (Join-Path $venv "Lib\site-packages") -Recurse -Include *.pyd, *.dll -ErrorAction SilentlyContinue
+  if ($native) { Write-Host "注意: venv に dll が入っています（スマート アプリ コントロールに止められるかもしれません）:" -ForegroundColor Yellow; $native | % { "  " + $_.FullName } }
+}
 
 # 4) 動くかを確かめる（UIA の型を先に作っておく）
 & $vpy -X utf8 -I -c "import sys; sys.coinit_flags=0; import comtypes.client; comtypes.client.GetModule('UIAutomationCore.dll'); print('UIA: OK')"
@@ -67,7 +77,6 @@ if ($claude) {
   Write-Host "Claude Code が見つからないので、登録は手で: claude mcp add -s user yubisaki -- `"$cmd`" $($args_ -join ' ')"
 }
 # 常駐アプリ: ログインしたら起動する（スタートアップのショートカット）。いまも起動する
-$pyw = Join-Path $dst "venv\Scripts\pythonw.exe"
 $appPy = Join-Path $app "app.py"
 $lnk = Join-Path ([Environment]::GetFolderPath("Startup")) "yubisaki.lnk"
 $sh = New-Object -ComObject WScript.Shell
@@ -87,5 +96,5 @@ if ((Get-Process -Id $PID).SessionId -ne 0) {  # ssh などの画面の無いセ
 Write-Host ""
 Write-Host "使い方: 右下の yubisaki のアイコンをクリックするか Ctrl+Alt+Space で開き、日本語で頼んでください。"
 Write-Host "  Claude Code の画面から頼むこともできます（例:「電卓で 1234×5678 を計算して」）。"
-Write-Host "  止める: Esc を 2 回。キーやマウスに触っても、その場で止まります。"
+Write-Host "  止める: Esc を 2 回。作業中に触っても止まらず、手が止むのを待って続けます。"
 Write-Host "  記録:   $dst\log"

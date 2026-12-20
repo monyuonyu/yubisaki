@@ -115,14 +115,14 @@ def main():
         h, out, _, sent = run_case(c, wid, r_send, "やめる", "no")
         check("確認の窓が出る", h.seen is not None)
         check("確認の窓が前面に来る", h.front, "前面でなかった")
-        check("やめるを押すと支払わない", h.pressed and "許可しませんでした（no）" in out and not sent, out)
+        check("やめるを押すと支払わない", h.pressed and "行っていません" in out and "断られました" in out and not sent, out)
 
         h, out, _, sent = run_case(c, wid, r_send, "許可する", "yes")
-        check("許可すると支払う", h.pressed and sent and "許可しませんでした" not in out, out)
+        check("許可すると支払う", h.pressed and sent and "行っていません" not in out, out)
 
         if "--quick" not in sys.argv:
             h, out, took, _ = run_case(c, wid, r_send, None, "timeout")
-            check("押さなければ時間切れでやめる", "（timeout）" in out and 55 <= took <= 80, f"{took:.0f}秒 {out}")
+            check("押さなければ時間切れでやめる", "時間切れ" in out and "行っていません" in out and 55 <= took <= 80, f"{took:.0f}秒 {out}")
             check("時間切れのあと確認の窓が残らない", find_confirm() is None)
     finally:
         c.close()
