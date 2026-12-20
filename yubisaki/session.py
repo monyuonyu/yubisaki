@@ -21,7 +21,7 @@ SCREEN_EDGE = 1600  # 画面全体の画像の長い辺（窓ごとは 1280）
 
 def is_screen(window) -> bool:
     return isinstance(window, str) and window.strip().lower() in SCREEN_NAMES
-BUDGET = 60          # これだけ本当に動かしたら、続けるかをご本人に聞く
+BUDGET = 60          # 記録用（手数では止めない）
 TYPE_CHUNK = 12      # 文字はこの数ずつ送り、そのたびに前面の窓を確かめ直す（Valen 版）
 
 # 起動してよいアプリ（名前→実行するもの）。ほかはスタートメニューの名前と完全に一致したものだけ。
@@ -411,15 +411,8 @@ class Session:
         return ""
 
     def _budget_ok(self, title: str) -> bool:
-        if self.live_steps < self.budget:
-            return True
-        self.guard.end()
-        ans = confirm.ask(title, f"{self.live_steps} 手を動かしました。続けてよいですか？",
-                          f"続けると、さらに {BUDGET} 手まで動かします。")
-        self.guard.begin()
-        if ans != "yes":
-            return False
-        self.budget += BUDGET
+        """手数では止めない（2026-12-20 作者: 確認はお金と外へ出ていく操作だけ。止めるのは Esc 2回）。
+        数は記録にだけ使う。"""
         return True
 
     @staticmethod
@@ -1030,7 +1023,6 @@ class Session:
         return json.dumps({
             "セッション": w.session_id(), "画面": w.has_input_desktop(), "見張り": self.hooks_ok and self.guard.alive(),
             "停止中": self.guard.stopped, "止まった理由": self.guard.stop_reason, "本番の手数": self.live_steps,
-            "確認なしで動かせる残り": max(self.budget - self.live_steps, 0),
         }, ensure_ascii=False)
 
 
