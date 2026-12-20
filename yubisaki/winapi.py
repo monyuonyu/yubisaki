@@ -598,6 +598,9 @@ def monitor_dpi(hwnd) -> int:
     return 96
 
 
+last_capture_note = ""  # 直前の capture_window で、撮り方を変えたときの説明
+
+
 def capture_window(hwnd, max_edge: int = 1280) -> tuple[int, int, bytes, float]:
     """窓だけを撮る（PrintWindow。重なっている他の窓は写らない）。
     返り値: 幅, 高さ, 上から下への RGB の行, 縮めた倍率（画像の1px = 画面の 1/倍率 px）。
@@ -649,6 +652,18 @@ def capture_window(hwnd, max_edge: int = 1280) -> tuple[int, int, bytes, float]:
         gdi32.DeleteDC(full_dc)
         user32.ReleaseDC(None, screen)
     raw = buf.raw
+    global last_capture_note
+    last_capture_note = ""
+    if _looks_blank(raw, stride, tw, th):
+        # Qt・OpenGL・Chromium 系の一部の窓は PrintWindow で中身が写らず一色になる（12/20、freecad-plus が真っ白）。
+        # 窓が何にも隠れていないときに限り、画面からその窓の範囲だけを切り出す（ほかの窓は写らない）
+        if _unobscured(hwnd, left, top, w, h):
+            raw = _grab_screen_rect(left, top, w, h, tw, th)
+            last_capture_note = "窓の中身が直接は撮れなかったので、画面からこの窓の範囲だけを切り出しました"
+            if _looks_blank(raw, stride, tw, th):
+                last_capture_note += "。画面でも一色なので、窓がまだ描けていないようです"
+        else:
+            last_capture_note = "窓の中身が一色に写りました（直接は撮れない窓かもしれません。前面に出して隠れていなければ、画面から切り出します）"
     rows = bytearray()
     for y in range(th):
         line = raw[y * stride:y * stride + tw * 3]
@@ -657,6 +672,53 @@ def capture_window(hwnd, max_edge: int = 1280) -> tuple[int, int, bytes, float]:
         b[0::3], b[2::3] = line[2::3], line[0::3]
         rows += b
     return tw, th, bytes(rows), scale
+
+
+def _looks_blank(raw: bytes, stride: int, tw: int, th: int) -> bool:
+    """題名の帯（上の 1/20）より下が、ほぼ一色か。"""
+    seen: dict[bytes, int] = {}
+    n = 0
+    # 枠線（端の 1〜2px）を数えないよう、内側だけを見る
+    for y in range(max(1, th // 20), th - max(2, th // 80), max(1, th // 40)):
+        for x in range(max(2, tw // 80), tw - max(2, tw // 80), max(1, tw // 40)):
+            px = raw[y * stride + x * 3:y * stride + x * 3 + 3]
+            seen[px] = seen.get(px, 0) + 1
+            n += 1
+    return n > 0 and max(seen.values()) >= n * 0.995
+
+
+def _unobscured(hwnd, left: int, top: int, w: int, h: int) -> bool:
+    """窓の範囲の 7x7 の点が、全部その窓（か子の窓）に当たるか。"""
+    for i in range(7):
+        for j in range(7):
+            x, y = left + (2 * i + 1) * w // 14, top + (2 * j + 1) * h // 14
+            hit = top_level_of(user32.WindowFromPoint(wt.POINT(x, y)))
+            if not hit or not belongs_to(hit, hwnd):
+                return False
+    return True
+
+
+def _grab_screen_rect(left: int, top: int, w: int, h: int, tw: int, th: int) -> bytes:
+    screen = user32.GetDC(None)
+    dc = gdi32.CreateCompatibleDC(screen)
+    bmp = gdi32.CreateCompatibleBitmap(screen, tw, th)
+    try:
+        old = gdi32.SelectObject(dc, bmp)
+        gdi32.SetStretchBltMode(dc, 4)  # HALFTONE
+        if not gdi32.StretchBlt(dc, 0, 0, tw, th, screen, left, top, w, h, 0x00CC0020 | 0x40000000):
+            raise RuntimeError("画面から切り出せませんでした")
+        gdi32.SelectObject(dc, old)
+        bi = BITMAPINFOHEADER(biSize=ctypes.sizeof(BITMAPINFOHEADER), biWidth=tw, biHeight=-th, biPlanes=1,
+                              biBitCount=24, biCompression=0)
+        stride = (tw * 3 + 3) & ~3
+        buf = ctypes.create_string_buffer(stride * th)
+        if gdi32.GetDIBits(dc, bmp, 0, th, buf, ctypes.byref(bi), 0) != th:
+            raise RuntimeError("GetDIBits に失敗")
+        return buf.raw
+    finally:
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(dc)
+        user32.ReleaseDC(None, screen)
 
 
 def virtual_screen_rect() -> tuple[int, int, int, int]:

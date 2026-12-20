@@ -178,6 +178,8 @@ class Session:
             l, t, _, _ = info.rect
             self.scales[info.hwnd] = (scale, l, t)
             img_note = f"画像 {wd}x{ht}（座標はこの画像の px で指定できます。coords=\"image\"）"
+            if w.last_capture_note:
+                img_note += "\n" + w.last_capture_note
         if tree:
             prev = self.snapshots.get(info.hwnd)
             snap = uia.Snapshot(info.hwnd, self.registry).build()
