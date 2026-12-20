@@ -88,13 +88,13 @@ $sc.Description = "yubisaki（右下に常駐して、頼むと画面を操作�
 $sc.Save()
 if ((Get-Process -Id $PID).SessionId -ne 0) {  # ssh などの画面の無いセッションでは起動しない
   Start-Process -FilePath $pyw -ArgumentList @("-X", "utf8", "-I", "`"$appPy`"") -WorkingDirectory $dst
-  Write-Host "常駐アプリを起動しました（右下のアイコン。Ctrl+Alt+Space で開きます）" -ForegroundColor Green
+  Write-Host "常駐アプリを起動しました（右下のアイコン。Ctrl+Alt+Y で開きます）" -ForegroundColor Green
 } else {
   Write-Host "常駐アプリは次にログインしたときに起動します"
 }
 
 Write-Host ""
-Write-Host "使い方: 右下の yubisaki のアイコンをクリックするか Ctrl+Alt+Space で開き、日本語で頼んでください。"
+Write-Host "使い方: 右下の yubisaki のアイコンをクリックするか Ctrl+Alt+Y で開き、日本語で頼んでください。"
 Write-Host "  Claude Code の画面から頼むこともできます（例:「電卓で 1234×5678 を計算して」）。"
 Write-Host "  止める: Esc を 2 回。作業中に触っても止まらず、手が止むのを待って続けます。"
 Write-Host "  記録:   $dst\log"

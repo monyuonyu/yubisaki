@@ -1,7 +1,7 @@
 """yubisaki の常駐アプリ: 右下の通知領域にいて、日本語で頼むと Claude Code が画面を操作する。
 
 起動: pythonw -X utf8 -I <app>\\yubisaki\\app.py
-- Ctrl+Alt+Space かアイコンのクリックで小窓が出る。頼みごとを書いて Enter。
+- Ctrl+Alt+Y かアイコンのクリックで小窓が出る。頼みごとを書いて Enter。
 - 裏で、手を加えていない Claude Code（claude -p）を、道具は yubisaki だけに絞って動かす。
   ログインは本人の Claude Code のもの（2026-12-20 作者の判断。docs/00-design.md の 12 節）。
 - 操作の場所は青い仮想カーソルで見せる（yubisaki 本体が beacon で知らせてくる）。
@@ -36,7 +36,7 @@ WORK = os.path.join(HOME, "work")
 LOGDIR = os.path.join(HOME, "log")
 ICONDIR = os.path.join(HOME, "icons")
 PKG = os.path.dirname(os.path.abspath(__file__))
-HOTKEY_TEXT = "Ctrl+Alt+Space"
+HOTKEY_TEXT = "Ctrl+Alt+Y"
 SETTINGS = os.path.join(HOME, "settings.json")
 MODELS = [("claude-sonnet-5-5", "Sonnet 5.5（速い・既定）"), ("claude-opus-5-5", "Opus 5.5（賢い・込み入った作業に）"),
           ("claude-haiku-5-5", "Haiku 5.5（いちばん速い・軽い）")]
@@ -292,8 +292,8 @@ class Tray(threading.Thread):
         for name, p in icon_paths().items():
             self.icons[name] = user32.LoadImageW(None, p, 1, 0, 0, 0x10 | 0x40)  # ICON, LOADFROMFILE|DEFAULTSIZE
         shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self._nid("idle")))
-        # Ctrl+Alt+Space（MOD_ALT=1, MOD_CONTROL=2, MOD_NOREPEAT=0x4000）
-        self.hotkey_ok = bool(user32.RegisterHotKey(self.hwnd, 1, 0x1 | 0x2 | 0x4000, 0x20))
+        # Ctrl+Alt+Y（MOD_ALT=1, MOD_CONTROL=2, MOD_NOREPEAT=0x4000）。Ctrl+Alt+Space は Claude のクイック入力とぶつかった（12/20）
+        self.hotkey_ok = bool(user32.RegisterHotKey(self.hwnd, 1, 0x1 | 0x2 | 0x4000, 0x59))
         if not self.hotkey_ok:
             log("ショートカットキーを登録できませんでした（ほかのアプリが使っている）")
         self.ready.set()

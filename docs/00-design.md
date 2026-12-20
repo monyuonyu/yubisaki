@@ -168,7 +168,7 @@ yubisaki の MCP サーバー（Python、1つのプロセス）
 
 ## 12. 常駐アプリ（2026-12-20 作者の判断で追加）
 - 「OpenAI の公式のものに近い使い勝手」がよい、とのことで、右下に常駐する入口を作った（yubisaki/app.py）。
-- 通知領域のアイコンか Ctrl+Alt+Space で小窓を開き、日本語で頼む。裏で、手を加えていない Claude Code を
+- 通知領域のアイコンか Ctrl+Alt+Y で小窓を開き（Ctrl+Alt+Space は Claude のクイック入力とぶつかるのでやめた）、日本語で頼む。裏で、手を加えていない Claude Code を
   `claude -p --tools "" --strict-mcp-config --mcp-config <yubisaki だけ> --allowedTools mcp__yubisaki__*` で動かす。
   ログインは本人の Claude Code のもの。続けて頼むと --resume で会話を続ける。
 - 以前は「claude -p を裏で呼ぶ方式は採らない」としていた。本人の PC で、本人のログインのまま、手を加えていない
