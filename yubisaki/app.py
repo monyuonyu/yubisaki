@@ -61,7 +61,7 @@ CLI_TOOLS = ["Bash", "PowerShell", "Read", "Write", "Edit", "MultiEdit", "Notebo
 
 SYSTEM_PROMPT = (
     "必ず日本語で考え、日本語で書いてください（途中のひとことも）。"
-    "あなたは Windows のパソコンを、画面の操作だけで動かす助手（指先）です。使える道具は yubisaki だけです。"
+    "あなたは Windows のパソコンを、画面の操作だけで動かす助手（YUBISAKI）です。使える道具は yubisaki だけです。"
     "コマンドやファイルの直接の読み書きはできません。調べものもダウンロードもインストールも、人と同じように画面で行います"
     "（ブラウザ・エクスプローラー・アプリの画面）。そうすると全部がご本人の画面に出て、ご本人も手を出せます。"
     "アプリやインストーラを開くときも、エクスプローラーやスタートメニュー（open_app）から開きます。"
@@ -519,8 +519,7 @@ class Runner:
 # ---------------------------------------------------------------- 画面（tkinter）
 
 class App:
-    W, H = 460, 440      # 論理 px（倍率をかけて使う）
-    H_BUSY = 118
+    W, H = 440, 500      # 論理 px（倍率をかけて使う）
 
     def __init__(self, args):
         import tkinter as tk
@@ -541,7 +540,7 @@ class App:
         self._set_model(args.model or self.settings.get("model") or DEFAULT_MODEL, save=False)
         self.runner.effort = args.effort or self.settings.get("effort") or "low"
         self.root.after(300, lambda: threading.Thread(target=self.runner.warm, daemon=True).start())
-        self.state = "idle"
+        self.state = ""
         self.transcript: list[str] = []
         self.pending_think: str | None = None
         self._build_panel()
@@ -553,63 +552,187 @@ class App:
             self._add("note", f"{HOTKEY_TEXT} はほかのアプリが使っていました。右下のアイコンから開いてください。")
         if args.ask:
             # 試験: 立ち上がるのを待ってから頼む（起動の時間を測りに入れない）
-            self.root.after(6000, lambda: (self.show(), self.entry.insert(0, args.ask), self.submit()))
+            self.root.after(6000, lambda: (self.show(), self.entry.delete(0, "end"), self.entry.insert(0, args.ask),
+                                           self.submit()))
+        if args.demo:
+            self.root.after(800, self._demo)
 
     def px(self, v: float) -> int:
         return round(v * self.scale)
 
-    # ---- 小窓
+    # ---- 小窓（Canvas で描く。外の部品を使わない＝配布が軽く、スマート アプリ コントロールにも止められない）
+    C = {"bg": "#ffffff", "line": "#e6e8ec", "ink": "#1b1f24", "sub": "#6b7280", "faint": "#9aa1ab",
+         "accent": "#2f6feb", "accent_d": "#2559c4", "me_bg": "#e8f0fe", "field": "#f4f5f7", "stop": "#e5484d",
+         "stop_d": "#c93b40", "warn": "#b54708", "err": "#c0392b"}
+    FONT = "Yu Gothic UI"
+
     def _build_panel(self) -> None:
-        tk = self.tk
-        f_ui = ("Yu Gothic UI", 10)
+        tk, C = self.tk, self.C
         p = tk.Toplevel(self.root)
         p.withdraw()
         p.title("yubisaki")
         p.overrideredirect(True)
         p.attributes("-topmost", True)
-        p.configure(bg="#c9ced6")
-        inner = tk.Frame(p, bg="white")
-        inner.pack(fill="both", expand=True, padx=1, pady=1)
-        head = tk.Frame(inner, bg="white")
-        head.pack(fill="x", padx=12, pady=(10, 4))
-        self.dot = tk.Canvas(head, width=self.px(12), height=self.px(12), bg="white", highlightthickness=0)
+        p.configure(bg=C["bg"])
+        f = lambda size, *st: (self.FONT, size, *st)  # noqa: E731
+
+        # 上の行: 状態の点・名前・状態の文字・新しい会話・閉じる
+        head = tk.Frame(p, bg=C["bg"])
+        head.pack(fill="x", padx=self.px(14), pady=(self.px(12), self.px(6)))
+        self.dot = tk.Canvas(head, width=self.px(12), height=self.px(12), bg=C["bg"], highlightthickness=0)
         self.dot.pack(side="left")
-        tk.Label(head, text="yubisaki", font=("Yu Gothic UI", 11, "bold"), bg="white", fg="#1f2329").pack(
-            side="left", padx=(6, 8))
-        self.status = tk.Label(head, text="", font=f_ui, bg="white", fg="#5b6b7f", anchor="w")
-        self.status.pack(side="left", fill="x", expand=True)
-        tk.Button(head, text="×", font=f_ui, relief="flat", bg="white", bd=0, command=self.hide,
-                  activebackground="#eef1f5").pack(side="right")
-        tk.Button(head, text="新しい会話", font=f_ui, relief="flat", bg="white", fg="#2f6feb", bd=0,
-                  activebackground="#eef1f5", command=self.new_chat).pack(side="right", padx=6)
-        self.body = tk.Frame(inner, bg="white")
-        self.text = tk.Text(self.body, font=f_ui, wrap="char", bd=0, bg="#f7f8fa", fg="#1f2329",
-                            padx=10, pady=8, height=14, state="disabled", cursor="arrow")
+        tk.Label(head, text="YUBISAKI", font=f(11, "bold"), bg=C["bg"], fg=C["ink"]).pack(side="left", padx=(self.px(6), 0))
+        self.status = tk.Label(head, text="", font=f(9), bg=C["bg"], fg=C["sub"], anchor="w")
+        self.status.pack(side="left", fill="x", expand=True, padx=(self.px(8), 0))
+        self._icon_button(head, "×", self.hide, "閉じる（Esc）").pack(side="right")
+        self._icon_button(head, "＋", self.new_chat, "新しい会話").pack(side="right", padx=(0, self.px(2)))
+
+        # 作業中に流れる細い帯（動いていることが見える）
+        self.bar = tk.Canvas(p, height=self.px(2), bg=C["bg"], highlightthickness=0)
+        self.bar.pack(fill="x")
+        self.bar_x = 0
+        tk.Frame(p, bg=C["line"], height=1).pack(fill="x")
+
+        # やり取り
+        self.body = tk.Frame(p, bg=C["bg"])
+        self.body.pack(fill="both", expand=True)
+        self.text = tk.Text(self.body, font=f(10), wrap="char", bd=0, bg=C["bg"], fg=C["ink"],
+                            padx=self.px(14), pady=self.px(10), height=14, state="disabled", cursor="arrow",
+                            spacing1=self.px(2), spacing3=self.px(2), highlightthickness=0)
         self.text.pack(fill="both", expand=True)
-        self.text.tag_configure("me", font=("Yu Gothic UI", 10, "bold"), foreground="#1f2329", spacing1=8)
-        self.text.tag_configure("step", foreground="#6b7480", lmargin1=12, lmargin2=12)
-        self.text.tag_configure("think", foreground="#3d4450", lmargin1=12, lmargin2=12)
-        self.text.tag_configure("answer", foreground="#1f2329", spacing1=4, spacing3=4)
-        self.text.tag_configure("error", foreground="#c0392b")
-        self.text.tag_configure("note", foreground="#8a6d00")
-        self.body.pack(fill="both", expand=True, padx=12)
-        foot = tk.Frame(inner, bg="white")
-        foot.pack(fill="x", padx=12, pady=10)
-        self.entry = tk.Entry(foot, font=("Yu Gothic UI", 11), relief="solid", bd=1)
-        self.entry.pack(side="left", fill="x", expand=True, ipady=self.px(4))
+        wide = self.px(self.W)
+        self.text.tag_configure("me", font=f(10), foreground=C["ink"], background=C["me_bg"],
+                                lmargin1=self.px(70), lmargin2=self.px(70), rmargin=self.px(2),
+                                lmargincolor=C["bg"], rmargincolor=C["bg"],
+                                spacing1=self.px(10), spacing3=self.px(6), justify="left")
+        self.text.tag_configure("step", font=f(9), foreground=C["sub"], lmargin1=self.px(4), lmargin2=self.px(16))
+        self.text.tag_configure("think", font=f(9), foreground=C["faint"], lmargin1=self.px(4), lmargin2=self.px(4))
+        self.text.tag_configure("answer", font=f(10), foreground=C["ink"], spacing1=self.px(8), spacing3=self.px(6),
+                                lmargin1=self.px(4), lmargin2=self.px(4), rmargin=self.px(30))
+        self.text.tag_configure("error", font=f(9), foreground=C["err"], lmargin1=self.px(4), lmargin2=self.px(4))
+        self.text.tag_configure("note", font=f(9), foreground=C["sub"], lmargin1=self.px(4), lmargin2=self.px(4),
+                                spacing1=self.px(4))
+        self.text.bind("<MouseWheel>", lambda e: (self.text.yview_scroll(-1 if e.delta > 0 else 1, "units"), "break")[1])
+        del wide
+
+        # 入力: 角の丸い枠の中に欄、右に丸いボタン
+        tk.Frame(p, bg=C["line"], height=1).pack(fill="x")
+        foot = tk.Frame(p, bg=C["bg"])
+        foot.pack(fill="x", padx=self.px(12), pady=(self.px(10), self.px(4)))
+        self.field = tk.Canvas(foot, height=self.px(40), bg=C["bg"], highlightthickness=0)
+        self.field.pack(fill="x")
+        self.entry = tk.Entry(self.field, font=f(11), relief="flat", bd=0, bg=C["field"], fg=C["ink"],
+                              insertbackground=C["ink"], highlightthickness=0)
+        self.entry_win = self.field.create_window(self.px(14), self.px(20), anchor="w", window=self.entry)
         self.entry.bind("<Return>", lambda e: self.submit())
-        self.btn = tk.Button(foot, text="頼む", font=f_ui, width=7, relief="flat", bg="#2f6feb", fg="white",
-                             activebackground="#2559c4", activeforeground="white", command=self.on_button)
-        self.btn.pack(side="right", padx=(8, 0), ipady=self.px(2))
-        self.hint = tk.Label(inner, text=f"Esc で隠す ・ {HOTKEY_TEXT} で開く ・ 操作中は Esc 2回か「止める」で止まります",
-                             font=("Yu Gothic UI", 8), bg="white", fg="#8a929c")
-        self.hint.pack(fill="x", padx=12, pady=(0, 8))
+        self.entry.bind("<FocusIn>", lambda e: self._placeholder(False))
+        self.entry.bind("<FocusOut>", lambda e: self._placeholder(True))
+        self.field.bind("<Configure>", lambda e: self._draw_field())
+        self.field.tag_bind("btn", "<Button-1>", lambda e: self.on_button())
+        self.field.tag_bind("btn", "<Enter>", lambda e: self._draw_btn(hover=True))
+        self.field.tag_bind("btn", "<Leave>", lambda e: self._draw_btn(hover=False))
+        self.placeholder_on = False
+        self.hint = tk.Label(p, text="", font=f(8), bg=C["bg"], fg=C["faint"], anchor="w")
+        self.hint.pack(fill="x", padx=self.px(16), pady=(0, self.px(10)))
         p.bind("<Escape>", lambda e: None if self.runner.busy else self.hide())
         self.panel = p
         p.update_idletasks()
-        user32.SetWindowDisplayAffinity(self._panel_hwnd(), 0x11)  # 画面全体の撮影に写らない（WDA_EXCLUDEFROMCAPTURE）
-        self._add("note", "やってほしいことを日本語で書いて Enter を押してください。\n例: メモ帳に今日やることを3つ書いて")
+        hwnd = self._panel_hwnd()
+        user32.SetWindowDisplayAffinity(hwnd, 0x11)  # 画面全体の撮影に写らない（WDA_EXCLUDEFROMCAPTURE）
+        if os.environ.get("YUBISAKI_SHOW_IN_CAPTURE"):  # 見た目の確かめ用
+            user32.SetWindowDisplayAffinity(hwnd, 0)
+        self._round_corners(hwnd)
+        self._add("note", "やってほしいことを日本語で書いて Enter を押してください。例: メモ帳に今日やることを3つ書いて")
         self._set_state("idle")
+        self._placeholder(True)
+
+    def _icon_button(self, parent, glyph: str, cmd, tip: str):
+        C = self.C
+        s = self.px(26)
+        cv = self.tk.Canvas(parent, width=s, height=s, bg=C["bg"], highlightthickness=0, cursor="hand2")
+        circ = cv.create_oval(1, 1, s - 1, s - 1, fill=C["bg"], outline=C["bg"])
+        cv.create_text(s / 2, s / 2, text=glyph, fill=C["sub"], font=(self.FONT, 11))
+        cv.bind("<Enter>", lambda e: (cv.itemconfigure(circ, fill="#eef0f3", outline="#eef0f3"), self.hint.configure(text=tip)))
+        cv.bind("<Leave>", lambda e: (cv.itemconfigure(circ, fill=C["bg"], outline=C["bg"]), self._set_hint()))
+        cv.bind("<Button-1>", lambda e: cmd())
+        return cv
+
+    @staticmethod
+    def _round_rect(cv, x1, y1, x2, y2, r, **kw):
+        pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+               x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+        return cv.create_polygon(pts, smooth=True, **kw)
+
+    def _draw_field(self) -> None:
+        cv, C = self.field, self.C
+        cv.delete("frame")
+        wd, ht = cv.winfo_width(), self.px(40)
+        self._round_rect(cv, 1, 1, wd - 1, ht - 1, self.px(18), fill=C["field"], outline=C["line"], tags="frame")
+        cv.tag_lower("frame")
+        cv.itemconfigure(self.entry_win, width=wd - self.px(14) - self.px(46))
+        self._draw_btn()
+
+    def _draw_btn(self, hover: bool = False) -> None:
+        cv, C = self.field, self.C
+        cv.delete("btn")
+        wd = cv.winfo_width()
+        busy = self.state == "busy"
+        d = self.px(30)
+        x2, y1 = wd - self.px(5), self.px(5)
+        x1, y2 = x2 - d, y1 + d
+        col = (C["stop_d"] if hover else C["stop"]) if busy else (C["accent_d"] if hover else C["accent"])
+        cv.create_oval(x1, y1, x2, y2, fill=col, outline=col, tags="btn")
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        if busy:  # 止める: 白い四角
+            q = self.px(5)
+            cv.create_rectangle(cx - q, cy - q, cx + q, cy + q, fill="white", outline="white", tags="btn")
+        else:     # 頼む: 上向きの矢印
+            a = self.px(6)
+            cv.create_line(cx, cy + a, cx, cy - a, fill="white", width=max(2, self.px(2)), capstyle="round", tags="btn")
+            cv.create_line(cx - a, cy - 1, cx, cy - a, cx + a, cy - 1, fill="white", width=max(2, self.px(2)),
+                           capstyle="round", joinstyle="round", tags="btn")
+        cv.configure(cursor="hand2")
+
+    def _placeholder(self, on: bool) -> None:
+        """入力欄が空のときに薄い案内を出す。"""
+        e = self.entry
+        if on and not e.get() and self.panel.focus_get() is not e:
+            e.insert(0, "作業中も追加で頼めます（Enter）" if self.state == "busy" else "やってほしいことを入力（Enter で送る）")
+            e.configure(fg=self.C["faint"])
+            self.placeholder_on = True
+        elif not on and self.placeholder_on:
+            e.delete(0, "end")
+            e.configure(fg=self.C["ink"])
+            self.placeholder_on = False
+
+    def _entry_text(self) -> str:
+        return "" if self.placeholder_on else self.entry.get().strip()
+
+    def _round_corners(self, hwnd: int) -> None:
+        """Windows 11 の角の丸みと影（DWM）。古い Windows では何もしない。"""
+        try:
+            dwm = ctypes.WinDLL("dwmapi")
+            pref = ctypes.c_int(2)  # DWMWCP_ROUND
+            dwm.DwmSetWindowAttribute(wt.HWND(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref))
+            class MARGINS(ctypes.Structure):
+                _fields_ = [("l", ctypes.c_int), ("r", ctypes.c_int), ("t", ctypes.c_int), ("b", ctypes.c_int)]
+            m = MARGINS(1, 1, 1, 1)  # 枠の無い窓にも影を付ける
+            dwm.DwmExtendFrameIntoClientArea(wt.HWND(hwnd), ctypes.byref(m))
+        except Exception:
+            pass
+
+    def _animate_bar(self) -> None:
+        """作業中は細い帯を左から右へ流す。"""
+        cv = self.bar
+        cv.delete("all")
+        if self.state != "busy":
+            return
+        wd = cv.winfo_width() or self.px(self.W)
+        seg = wd // 3
+        self.bar_x = (self.bar_x + self.px(6)) % (wd + seg)
+        x = self.bar_x - seg
+        cv.create_rectangle(x, 0, x + seg, self.px(2), fill=self.C["accent"], outline="")
+        self.root.after(16, self._animate_bar)
 
     def _place(self, height: int) -> None:
         r = wt.RECT()
@@ -628,16 +751,14 @@ class App:
         hwnd = self._panel_hwnd()
         user32.SetForegroundWindow(hwnd) or w.bring_to_front(hwnd)
         self.panel.focus_force()
-        if not self.runner.busy:
-            self.entry.focus_set()
+        self._placeholder(False)
+        self.entry.focus_set()
 
     def hide(self) -> None:
         self.panel.withdraw()
 
     def toggle(self) -> None:
-        if self.panel.state() == "withdrawn":
-            self.show()
-        elif self.runner.busy:
+        if self.panel.state() == "withdrawn" or self.runner.busy:
             self.show()
         else:
             self.hide()
@@ -645,8 +766,11 @@ class App:
     def _add(self, kind: str, s: str) -> None:
         self.transcript.append(f"[{kind}] {s}")
         self.text.configure(state="normal")
-        prefix = {"me": "あなた: ", "step": "・", "error": "⚠ "}.get(kind, "")
-        self.text.insert("end", prefix + s + "\n", kind)
+        if kind == "me":
+            self.text.insert("end", f" {s} \n", kind)
+        else:
+            prefix = {"step": "• ", "error": "⚠ ", "think": ""}.get(kind, "")
+            self.text.insert("end", prefix + s + "\n", kind)
         self.text.configure(state="disabled")
         self.text.see("end")
 
@@ -665,7 +789,7 @@ class App:
         if getattr(self, "busy_since", None) is None:
             return
         sec = int(time.monotonic() - self.busy_since)
-        self.status.configure(text=f"作業中 {sec // 60}:{sec % 60:02d} ・ {self.cur_step[:34]}")
+        self.status.configure(text=f"{sec // 60}:{sec % 60:02d}  {self.cur_step[:30]}")
         self.root.after(1000, self._tick)
 
     def _flush_think(self) -> None:
@@ -673,27 +797,36 @@ class App:
             self._add("think", self.pending_think.replace("**", ""))
             self.pending_think = None
 
+    def _set_hint(self) -> None:
+        self.hint.configure(text="Esc を2回で止まります（触れるだけでは止まりません）" if self.state == "busy"
+                            else f"{HOTKEY_TEXT} で開く ・ Esc で隠す ・ 声は Win+H か右 Ctrl（Claude の Quick write）")
+
     def _set_state(self, state: str, msg: str = "") -> None:
+        was_busy = self.state == "busy"
         self.state = state
         color, label = STATES[state]
+        s = self.px(12)
         self.dot.delete("all")
-        self.dot.create_oval(1, 1, self.px(11), self.px(11), fill=color, outline=color)
+        self.dot.create_oval(self.px(2), self.px(2), s - self.px(2), s - self.px(2), fill=color, outline=color)
         self.status.configure(text=msg or label)
         self.tray.set_state(state)
         busy = state == "busy"
-        self.btn.configure(text="止める" if busy else "頼む", bg="#d14343" if busy else "#2f6feb",
-                           activebackground="#b33636" if busy else "#2559c4")
-        self.entry.configure(state="normal")
         if busy:
-            # 作業中も入力欄は残す（追加の指示を打てる）。経過時間と今の手を上に出す（12/20 作者）
+            # 作業中も入力欄は残す（追加の指示を打てる）。経過時間と今の手を上に出す
             if getattr(self, "busy_since", None) is None:
                 self.busy_since = time.monotonic()
                 self.cur_step = msg or label
                 self._tick()
-            self.hint.configure(text="追加の指示は打って Enter（今の手のあとで伝えます） ・ Esc を2回か「止める」で止まります")
+            if not was_busy:
+                self._animate_bar()
         else:
             self.busy_since = None
-            self.hint.configure(text=f"Esc で隠す ・ {HOTKEY_TEXT} で開く ・ 操作中は Esc 2回か「止める」で止まります")
+        self._set_hint()
+        if self.field.winfo_width() > 1:
+            self._draw_btn()
+        if self.placeholder_on:
+            self._placeholder(False)
+            self._placeholder(True)
         if self.panel.state() != "withdrawn":
             self._place(self.H)
 
@@ -704,7 +837,7 @@ class App:
             self.submit()
 
     def submit(self) -> None:
-        text = self.entry.get().strip()
+        text = self._entry_text()
         if not text:
             return
         self.entry.delete(0, "end")
@@ -732,6 +865,19 @@ class App:
         self.text.delete("1.0", "end")
         self.text.configure(state="disabled")
         self._add("note", "新しい会話です。")
+
+    def _demo(self) -> None:
+        self.show()
+        self._add("me", "電卓で 1234×5678 を計算して、答えを教えて")
+        for st in ("電卓を開いています", "操作: 4 手の操作", "窓を閉じています"):
+            self._add("step", st)
+        self._add("answer", "1234×5678 の答えは 7,006,652 です。電卓は閉じました。")
+        self._add("me", "FreeCAD Plus の最新版を入れて")
+        self._add("think", "Edge でリリースのページを開きます。")
+        self._add("step", "Edge を開いています")
+        self._add("step", "待っています 1:20 ・ 74%（あと約 0:40）")
+        self._set_state("busy", "待っています 1:20 ・ 74%")
+        self.cur_step = "待っています 1:20 ・ 74%（あと約 0:40）"
 
     # ---- 仮想カーソル
     def _build_cursor(self) -> None:
@@ -903,6 +1049,7 @@ def main() -> None:
     ap.add_argument("--transcript", default="")
     ap.add_argument("--model", default="", help="試験用。設定より優先する")
     ap.add_argument("--effort", default="", help="試験用（low・medium・high）")
+    ap.add_argument("--demo", action="store_true", help="見た目の確かめ用（中身のある作業中の小窓を出す）")
     args = ap.parse_args()
     w.set_dpi_aware()
     mutex = kernel32.CreateMutexW(None, False, "Local\\yubisaki-app")  # noqa: F841（終わるまで持つ）

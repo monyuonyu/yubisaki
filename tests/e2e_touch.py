@@ -89,11 +89,11 @@ def main():
         check("じゃまの窓が出る", find("じゃまの窓") is not None)
 
         # 1) 打っている途中で、マウスを動かし、じゃまの窓を前に出す
-        text = "ご本人が触っても最後まで打ちます。" * 6
+        text = "ご本人が触っても最後まで打ちます。" * 20
         log = {}
 
         def disturb():
-            time.sleep(0.25)
+            time.sleep(0.15)
             p = w.wt.POINT()
             w.user32.GetCursorPos(ctypes.byref(p))
             for k in range(8):

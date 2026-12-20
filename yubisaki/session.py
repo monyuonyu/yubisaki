@@ -917,19 +917,23 @@ class Session:
             self._check_interrupt()
             beacon.point(*btn.center, "「保存」を押す")
             uia.do_pattern(btn, "invoke")
-            # 上書きの確かめの窓が出たら、ご本人が許可済みなので「はい」を押す
+            # 上書きの確かめの窓が出たら「はい」を押す（上書きは本人の手元で済むので聞かない方針。
+            # 保存の直前に別の手がファイルを作ることもあるので、作る前に有ったかどうかでは決めない）
+            pressed_yes = False
             end = time.monotonic() + 6
             while time.monotonic() < end:
                 time.sleep(0.15)
                 if not (w.user32.IsWindow(dlg.hwnd) and w.user32.IsWindowVisible(dlg.hwnd)):
                     break
                 pop = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd not in before and i.hwnd != dlg.hwnd]
-                if pop and overwrite:
+                if pop and not pressed_yes:
                     ps = uia.Snapshot(pop[0].hwnd, self.registry).build()
-                    yes = next((n for n in ps.nodes if n.kind == "button" and n.name.startswith("はい")), None)
-                    if yes:
+                    yes = next((n for n in ps.nodes if n.kind == "button"
+                                and (n.name.startswith("はい") or n.name.startswith("Yes"))), None)
+                    if yes and ps.text_contains("置き換え") or yes and ps.text_contains("既に存在") \
+                            or yes and ps.text_contains("already exists"):
                         uia.do_pattern(yes, "invoke")
-                        overwrite = False
+                        pressed_yes = True
                         continue
                 if pop:
                     return f"保存の窓の上に「{pop[0].title}」が出ました。observe で確かめてください"

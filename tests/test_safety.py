@@ -28,7 +28,8 @@ def test_ordinary_text_ok():
 
 def test_risky_buttons_ask_ja_en():
     for name in ["送信する", "購入手続きへ", "注文を確定する", "Send", "Reply", "Share", "招待する",
-                 "Pay now", "公開", "支払う", "振込を実行", "承認を依頼", "投稿する", "Subscribe"]:
+                 "Pay now", "公開", "支払う", "振込を実行", "承認を依頼", "投稿する", "Subscribe",
+                 "予約する", "この内容で予約する", "Book now", "チケットを購入する"]:
         assert lv(check("click", target_name=name)) == "ask", name
 
 

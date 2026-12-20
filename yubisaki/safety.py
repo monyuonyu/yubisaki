@@ -39,11 +39,13 @@ RISK_WORDS_EN = [
     "request review", "request approval", "ask for approval", "comment", "email", "message",
     "pay", "payment", "purchase", "buy", "order", "checkout", "check out", "transfer", "donate", "billing",
     "subscribe", "subscription", "upgrade plan", "add to cart", "place order", "top up", "withdraw", "invoice",
+    "book now", "reserve", "reservation", "confirm booking", "complete booking", "buy tickets",
 ]
 RISK_WORDS_JA = [
     "支払", "支払い", "お支払", "購入", "注文", "決済", "振込", "振り込", "送金", "課金", "入金", "出金",
     "申し込", "申込", "契約", "解約", "発注", "寄付", "チャージ", "定期便", "サブスク", "有料", "プランを変更",
     "カートに入れ", "レジに進", "会計", "精算", "ポイントを使", "投資", "買付", "売却", "買い注文", "売り注文",
+    "予約する", "予約を確定", "予約確定", "予約を完了", "予約に進", "この内容で予約", "購入手続", "チケットを購入", "席を確保",
     "送信", "送る", "返信", "転送", "投稿", "公開", "共有", "招待", "申請", "承認を依頼", "承認依頼", "レビューを依頼",
     "提出", "コメントする", "メッセージを送", "メールを送", "ツイート", "ポスト",
 ]
