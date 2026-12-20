@@ -113,7 +113,7 @@ def check_step(op: str, *, text: str = "", key: str = "", target_name: str = "",
             return Verdict("ask", f"危ないキー「{key}」を押そうとしています")
     for source, label in ((target_name, "押す部品"), (note, "操作の説明")):
         w = risky_word(source)
-        if w and op in ("click", "invoke", "toggle", "select", "key", "double_click"):
+        if w and op in ("click", "invoke", "toggle", "select", "key", "double_click", "drag"):
             return Verdict("ask", f"{label}に「{w}」とあります: {source[:80]}")
     if op in ("type", "set_value"):
         w = risky_word(note)

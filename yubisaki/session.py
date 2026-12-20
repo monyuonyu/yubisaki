@@ -153,13 +153,20 @@ class Session:
     # ---------------------------------------------------------------- observe
 
     def observe(self, window: str, image: bool = False, tree: bool = True, max_edge: int = 1280,
-                find: str = "", under: int | None = None, interactive: bool = False):
+                find: str = "", under: int | None = None, interactive: bool = False, bounds: bool = False):
         """返り値: (文字, PNG のバイト列 or None)"""
         self._check_desktop()
         info = self._resolve(window)
         rid = self._ref_for(info.hwnd, info.pid, info.start)
         t0 = time.perf_counter()
         parts = [f"{rid} 「{info.title}」 {info.exe}"]
+        pic = None
+        if image:
+            wd, ht, rgb, scale = w.capture_window(info.hwnd, max_edge)
+            pic = png.encode_rgb(wd, ht, rgb)
+            l, t, _, _ = info.rect
+            self.scales[info.hwnd] = (scale, l, t)
+            img_note = f"画像 {wd}x{ht}（座標はこの画像の px で指定できます。coords=\"image\"）"
         if tree:
             prev = self.snapshots.get(info.hwnd)
             snap = uia.Snapshot(info.hwnd, self.registry).build()
@@ -182,18 +189,24 @@ class Session:
                         time.sleep(1.0)
                         snap = uia.Snapshot(info.hwnd, self.registry).build()
             self.snapshots[info.hwnd] = snap
-            text = snap.render(prev, find=find, under=under, interactive=interactive)
+            conv = None
+            if bounds:
+                sc = self.scales.get(info.hwnd) if image else None
+                if sc:
+                    scale, l0, t0_ = sc
+                    conv = lambda r: (round((r[0] - l0) * scale), round((r[1] - t0_) * scale),
+                                      round(r[2] * scale), round(r[3] * scale))
+                else:
+                    conv = lambda r: r
+            text = snap.render(prev, find=find, under=under, interactive=interactive, bounds=conv)
             parts.append(text if text else "（UIA で読める部品がありません。image=true で画像を見てください）")
             if info.exe.lower() in LAZY_UIA_EXES and not any(n.kind == "document" for n in snap.nodes):
                 parts.append("（ページの中身が読めていません。この窓がほかの窓に隠れていると、ブラウザはページの部品を作りません。"
                              "ご本人に窓を前に出してもらうか、act で窓のどこかをクリックしてから observe し直してください）")
-        pic = None
-        if image:
-            wd, ht, rgb, scale = w.capture_window(info.hwnd, max_edge)
-            pic = png.encode_rgb(wd, ht, rgb)
-            l, t, _, _ = info.rect
-            self.scales[info.hwnd] = (scale, l, t)
-            parts.append(f"画像 {wd}x{ht}（座標はこの画像の px で指定できます。coords=\"image\"）")
+        if pic:
+            parts.append(img_note + ("。@ の座標は画像の px" if bounds else ""))
+        elif bounds:
+            parts.append("@ の座標は画面の物理 px（coords=\"screen\"）")
         parts.append(f"（{(time.perf_counter() - t0) * 1000:.0f}ms）")
         self.log("observe", window=rid, title=info.title, image=image)
         return "\n".join(parts), pic
@@ -465,6 +478,21 @@ class Session:
                 raise ToolError("IME がオンなので、文字のキーは押しません（文字は type で入れてください）")
             w.send_keys(seq)
             return f"{step.get('key')} を押しました"
+        if op == "drag":
+            x1, y1 = self._point(info, step, node)
+            if "to_ref" in step:
+                tn = self._node(self.snapshots.get(info.hwnd), {"ref": step["to_ref"]})
+                x2, y2 = tn.center
+            else:
+                x2, y2 = self._point(info, {"x": step.get("to_x"), "y": step.get("to_y"),
+                                             "coords": step.get("coords", "image")}, None)
+            w.bring_to_front(info.hwnd)
+            self._check_point(info, x1, y1)
+            self._check_point(info, x2, y2)
+            if w.user_holding_modifier():
+                raise ToolError("Shift・Ctrl・Alt・Win が押されているので、ドラッグしません")
+            w.mouse_drag(x1, y1, x2, y2)
+            return f"({x1},{y1}) から ({x2},{y2}) へドラッグしました"
         if op == "scroll":
             x, y = self._point(info, step, node)
             w.bring_to_front(info.hwnd)

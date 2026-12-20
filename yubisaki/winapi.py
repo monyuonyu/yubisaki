@@ -414,6 +414,18 @@ def mouse_click(x: int, y: int, button: str = "left", count: int = 1) -> None:
         _send([_mouse(down), _mouse(up)])
 
 
+def mouse_drag(x1: int, y1: int, x2: int, y2: int, button: str = "left", steps: int = 12) -> None:
+    down, up = MOUSE_FLAGS[button]
+    mouse_move(x1, y1)
+    _send([_mouse(down)])
+    try:
+        for i in range(1, steps + 1):
+            mouse_move(round(x1 + (x2 - x1) * i / steps), round(y1 + (y2 - y1) * i / steps))
+            time.sleep(0.01)
+    finally:
+        _send([_mouse(up)])
+
+
 def mouse_wheel(x: int, y: int, notches: int, horizontal: bool = False) -> None:
     mouse_move(x, y)
     flag = 0x1000 if horizontal else 0x0800

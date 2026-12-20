@@ -209,7 +209,8 @@ class Snapshot:
             self._walk(kids.GetElement(i), depth + (1 if show or depth == 0 else 0), password)
 
     def render(self, previous: "Snapshot | None", *, find: str = "", under: int | None = None,
-               interactive: bool = False) -> str:
+               interactive: bool = False, bounds=None) -> str:
+        """bounds: 物理 px の (左, 上, 幅, 高さ) を表示用の座標に直す関数。渡すと各行に @x,y 幅x高さ を付ける。"""
         prev = {n.key: n.signature() for n in previous.nodes} if previous else None
         nodes = self.nodes
         if under is not None:
@@ -242,6 +243,9 @@ class Snapshot:
                 s += f' = "{n.value}"'
             if n.states:
                 s += f" ({'・'.join(n.states)})"
+            if bounds is not None and n.rect[2] > 0:
+                x, y, bw, bh = bounds(n.rect)
+                s += f" @{x},{y} {bw}x{bh}"
             lines.append(s)
         total = len(lines)
         if total > MAX_LINES:
