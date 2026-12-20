@@ -17,24 +17,46 @@ sys.coinit_flags = 0
 from mcpclient import Client, check, results  # noqa: E402
 from yubisaki import winapi as w  # noqa: E402
 
+LAYOUT = os.path.join(os.environ.get("TEMP", "."), "yubisaki-confirm-layout.json")
+os.environ["YUBISAKI_CONFIRM_LAYOUT"] = LAYOUT  # 確認の窓がボタンの場所を書き出す（試験だけ）
+
+
+def confirm_button(name, wait=5.0):
+    """確認の窓のボタンの場所（画面の物理 px）。窓が書き出すのを待つ。"""
+    import json as _json
+    end = time.time() + wait
+    while time.time() < end:
+        try:
+            pos = _json.load(open(LAYOUT, encoding="utf-8"))
+            if name in pos:
+                return pos[name]
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.1)
+    return None
+
+
 DIR = os.path.join(REPO, "out", "試験の保存")
 PATH = os.path.join(DIR, "まとめて保存.txt")
 
 
 def press_confirm(answer):
     """確認の窓が出たら、指定のボタンをマウスで押す（人の代わり）。"""
+    if os.path.exists(LAYOUT):
+        os.remove(LAYOUT)
     t0 = time.time()
     while time.time() - t0 < 20:
-        for i in w.list_windows():
-            if i.title.startswith("yubisaki の確認"):
+        for i in w.find_windows("yubisaki の確認"):
+            if True:
                 time.sleep(0.8)
-                l, t, r, b = w.window_rect(i.hwnd)
-                w.mouse_click(r - 90 if answer == "許可する" else r - 220, b - 35)
+                x, y = confirm_button(answer)
+                w.mouse_click(x, y)
                 return
         time.sleep(0.2)
 
 
 def main():
+    w.set_dpi_aware()  # 確認の窓はボタンの場所を物理 px で書き出す
     os.makedirs(DIR, exist_ok=True)
     if os.path.exists(PATH):
         os.remove(PATH)

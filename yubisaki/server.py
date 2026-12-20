@@ -80,12 +80,13 @@ TOOLS = [
          "live": {"type": "boolean", "description": "true で本当に動かす"},
          "note": {"type": "string", "description": "この一連の操作の目的"}},
          "required": ["window", "steps"]}},
-    {"name": "open_app", "description": "アプリを起動する。許可リスト（メモ帳・電卓・ペイント・エクスプローラー・設定・Edge など）か、"
+    {"name": "open_app", "description": "アプリを起動する。ブラウザは、開いている窓があればそれを前に出して使う（新しいページは新しいタブで）。許可リスト（メモ帳・電卓・ペイント・エクスプローラー・設定・Edge など）か、"
                                         "スタートメニューの名前と完全に一致するものだけ。端末は起動しない。",
      "inputSchema": {"type": "object", "properties": {
          "name": {"type": "string"},
          "steps": {"type": "array", "items": STEP, "maxItems": 12,
                    "description": "開いた窓に続けて打つ手（本番で動く。ref の要らない type・key・wait など）。往復が1回減る"},
+         "new_window": {"type": "boolean", "description": "ブラウザで、開いている窓を使わずに新しい窓を開く（既定は使い回す）"},
          "note": {"type": "string"}}, "required": ["name"]}},
     {"name": "save_as", "description": "「名前を付けて保存」を1回で行う（Ctrl+Shift+S → ファイル名 → 保存 → 閉じたのを確かめる）。"
                                        "メモ帳など標準の保存の窓を使うアプリで。同じ名前のファイルがあればご本人に確かめる。",
@@ -138,7 +139,7 @@ class Server:
             if name == "act":
                 return _text(s.act(args["window"], args.get("steps") or [], bool(args.get("live")), args.get("note", "")))
             if name == "open_app":
-                return _text(s.open_app(args["name"], args.get("steps"), args.get("note", "")))
+                return _text(s.open_app(args["name"], args.get("steps"), args.get("note", ""), bool(args.get("new_window"))))
             if name == "save_as":
                 return _text(s.save_as(args["window"], args["path"], args.get("note", "")))
             if name == "close_app":

@@ -58,7 +58,7 @@ def main():
             return
         # Chrome は最初に読まれてから部品の木を作るので、位置が落ち着くまで読み直す
         prev = None
-        for _ in range(10):
+        for _ in range(25):  # Chrome は部品の木を作るのに時間がかかることがある
             time.sleep(0.6)
             snap = uia.Snapshot(hw, uia.Registry()).build()
             got = {}
@@ -104,6 +104,13 @@ def main():
         check("contenteditable にも打てる", "打ちました" in out and "失敗" not in out, out)
         time.sleep(0.3)
         check("どの手でもページにキーが届いていない", "外へ" not in w.window_text(hw), w.window_text(hw))
+
+        # 4) Chrome を開くと、開いている窓を使い、窓が増えない（毎回新しい窓が開くのを嫌われた）
+        n_before = sum(1 for i in w.list_windows() if i.exe.lower() == "chrome.exe")
+        out, _, _, _ = c.call("open_app", {"name": "Google Chrome"})
+        time.sleep(1.0)
+        n_after = sum(1 for i in w.list_windows() if i.exe.lower() == "chrome.exe")
+        check("Chrome は開いている窓を使う", "開いている" in out and n_after == n_before, f"{n_before}→{n_after} {out[:200]}")
     finally:
         if hw and w.user32.IsWindow(hw):
             w.post_close(hw)

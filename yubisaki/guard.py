@@ -1,7 +1,8 @@
 """見張り: 低レベルフックで人の入力を拾う。
 
 - 自分が送った入力には印（winapi.MARK）が付いているので、印の無い入力＝人の入力（Anil-matcha 版）。
-- Esc を 1 秒以内に 2 回 → 停止（再開はご本人の確認が要る）。
+- Esc を 1 秒以内に 2 回 → 一時停止。「再開する」で続き、「やめる」で止まる（2026-12-20 作者「一時停止になって、
+  再開ボタンで再開する方が共同作業しやすい」）。
 - 操作の最中に人が触っても止めない（2026-12-20 作者「多少触ったところでリトライしてほしい。簡単に諦めないで」）。
   触った時刻を覚えておき、手を出す前に人の手が止むのを少し待ち、触られた手には印を付けて返す（確かめてやり直す）。
 - フックは聞くだけで、入力を横取りしない（ThinkFlowLab 版のように Esc を奪わない）。
@@ -24,6 +25,7 @@ MOUSE_BUTTON_DOWNS = {0x201, 0x204, 0x207, 0x20B, 0x20A, 0x20E}  # 左・右・�
 LLKHF_INJECTED, LLMHF_INJECTED = 0x10, 0x01
 VK_ESCAPE = 0x1B
 MOVE_THRESHOLD = 12
+PAUSE_WINDOW_S = 30  # 手が終わってからこの秒数のうちの Esc 2回も一時停止にする
 # 割り当ての無い仮想キー。ほかのソフトが「空押し」に使う（2026-12-20、通知が出ているときに
 # 0xB9 が flags=0x10（ソフトが送った）で届き、人の入力と取り違えた）。人が打つキーには出ない。
 UNASSIGNED_VKS = {0x07, 0x0A, 0x0B, 0x0E, 0x0F, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x5E,
@@ -32,13 +34,15 @@ UNASSIGNED_VKS = {0x07, 0x0A, 0x0B, 0x0E, 0x0F, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x
 
 class Guard:
     def __init__(self):
-        self.stopped = False          # Esc 2回で立つ。resume で確認して下ろす
+        self.stopped = False          # stop・一時停止で「やめる」で立つ。resume で確認して下ろす
+        self.paused = False           # Esc 2回で立つ。次の手の前に「再開する／やめる」を聞く
         self.stop_reason = ""
         self._busy = False            # 操作の最中か
         self._interrupted = ""        # 止める理由（Esc 2回・stop）
         self._touched = ""            # 最中に人が触ったら理由が入る（止めない）
         self._last_human = 0.0        # 人の入力が最後にあった時刻
         self._last_esc = 0.0
+        self._last_end = -1e9          # 最後に手が終わった時刻
         self._anchor = None
         self._last_marked = 0.0       # 印付きの入力が最後に届いた時刻（生きている確かめ）
         self._thread_id = 0
@@ -84,10 +88,10 @@ class Guard:
             elif wparam in (WM_KEYDOWN, WM_SYSKEYDOWN):
                 now = time.monotonic()
                 if k.vkCode == VK_ESCAPE:
-                    if now - self._last_esc < 1.0:
-                        self.stopped = True
-                        self.stop_reason = "Esc が 2 回押されました"
-                        self._interrupted = self._interrupted or "Esc が押されました"
+                    # 一時停止は、操作の最中か、手が終わってすぐ（次の手を考えているあいだ）だけ。
+                    # 何もしていないときの普段の Esc 2回で、あとから一時停止の窓が出ないように
+                    if now - self._last_esc < 1.0 and (self._busy or now - self._last_end < PAUSE_WINDOW_S):
+                        self.paused = True
                     self._last_esc = now
                 self._last_human = now
                 if self._busy and not self._touched:
@@ -157,6 +161,7 @@ class Guard:
 
     def end(self) -> None:
         self._busy = False
+        self._last_end = time.monotonic()
 
     def interrupted(self) -> str:
         return self._interrupted or (self.stop_reason if self.stopped else "")

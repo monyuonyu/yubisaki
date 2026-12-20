@@ -23,14 +23,31 @@ from mcpclient import Client, check, ref_of, results  # noqa: E402
 from yubisaki import png, uia  # noqa: E402
 from yubisaki import winapi as w  # noqa: E402
 
+LAYOUT = os.path.join(os.environ.get("TEMP", "."), "yubisaki-confirm-layout.json")
+os.environ["YUBISAKI_CONFIRM_LAYOUT"] = LAYOUT  # 確認の窓がボタンの場所を書き出す（試験だけ）
+
+
+def confirm_button(name, wait=5.0):
+    """確認の窓のボタンの場所（画面の物理 px）。窓が書き出すのを待つ。"""
+    import json as _json
+    end = time.time() + wait
+    while time.time() < end:
+        try:
+            pos = _json.load(open(LAYOUT, encoding="utf-8"))
+            if name in pos:
+                return pos[name]
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.1)
+    return None
+
+
 w.set_dpi_aware()
 
 
 def find_confirm():
-    for info in w.list_windows():
-        if info.title.startswith("yubisaki の確認"):
-            return info
-    return None
+    found = w.find_windows("yubisaki の確認")  # 枠の無い窓はツール窓なので list_windows に出ない
+    return found[0] if found else None
 
 
 class Helper(threading.Thread):
@@ -69,15 +86,15 @@ class Helper(threading.Thread):
         target = next((n for n in snap.nodes if self.press in (n.name or "")), None)
         if target and target.rect:
             x, y = target.center()
-        else:  # tk のボタンが UIA に出ないとき: 窓の右下から位置を出す
-            l, t, r, b = w.window_rect(self.seen.hwnd)
-            x = r - 90 if self.press == "許可する" else r - 220
-            y = b - 35
+        else:  # 確認の窓のボタンは Canvas で描くので UIA に出ない: 窓が書き出す場所を読む
+            x, y = confirm_button(self.press)
         w.mouse_click(x, y)
         self.pressed = True
 
 
 def run_case(c, wid, r_send, press, tag):
+    if os.path.exists(LAYOUT):
+        os.remove(LAYOUT)
     h = Helper(press, tag)
     h.start()
     t0 = time.time()

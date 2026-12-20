@@ -25,6 +25,7 @@ BUDGET = 60          # 記録用（手数では止めない）
 TYPE_CHUNK = 12      # 文字はこの数ずつ送り、そのたびに前面の窓を確かめ直す（Valen 版）
 
 # 起動してよいアプリ（名前→実行するもの）。ほかはスタートメニューの名前と完全に一致したものだけ。
+PAUSE_LIMIT_S = 840  # 一時停止で待つ上限（MCP の道具の時間切れ 16 分より短く）
 APPS = {
     "メモ帳": "notepad.exe", "notepad": "notepad.exe",
     "電卓": "calc.exe", "calculator": "calc.exe",
@@ -819,6 +820,7 @@ class Session:
             if ok:
                 return True, "期待どおり" + (f"「{want}」が出ました" if want else f"「{gone}」が消えました") + \
                     (f"（{int(took)} 秒待ちました）" if took >= 3 else "")
+            self._honor_pause()  # 待つあいだに一時停止されたら、再開まで待つ
             why = self.guard.interrupted()
             if why:
                 return False, f"{why}ので、待つのをやめました"
@@ -855,15 +857,30 @@ class Session:
 
     # ---------------------------------------------------------------- そのほか
 
-    def open_app(self, name: str, steps: list[dict] | None = None, note: str = "") -> str:
+    def open_app(self, name: str, steps: list[dict] | None = None, note: str = "", new_window: bool = False) -> str:
         """steps があれば、開いた窓にそのまま続けて打つ（往復を1回減らす。ref の要らない type・key・wait など）。"""
-        text = self._open_app(name)
+        text = self._open_app(name, new_window)
         rid = getattr(self, "last_opened", None)
         if steps and rid:
             return text + "\n--- 続けて打った手\n" + self.act(rid, steps, live=True, note=note)
         return text
 
-    def _open_app(self, name: str) -> str:
+    @staticmethod
+    def _target_exe(target: str) -> str:
+        """起動するものの exe の名前（ショートカットなら行き先）。わからなければ空。"""
+        t = target.lower()
+        if t.endswith(".exe"):
+            return os.path.basename(t)
+        if t.endswith(".lnk"):
+            try:
+                import comtypes.client
+                sh = comtypes.client.CreateObject("WScript.Shell", dynamic=True)
+                return os.path.basename(str(sh.CreateShortcut(target).TargetPath)).lower()
+            except Exception:
+                return ""
+        return ""
+
+    def _open_app(self, name: str, new_window: bool = False) -> str:
         self._check_desktop()
         key = name.strip().lower()
         if any(b in key for b in NEVER_LAUNCH):
@@ -873,6 +890,24 @@ class Session:
             target = self._start_menu(name.strip())
         if target is None:
             raise ToolError(f"「{name}」は許可リストにも、スタートメニューにもありません（名前は完全に一致させてください）")
+        # ブラウザは、開いている窓があればそれを使う（毎回新しい窓が増えるのを嫌われた。12/20）。
+        # ほかのアプリは使い回さない（メモ帳はご本人のファイルが開いていることがある）
+        exe = self._target_exe(target)
+        if exe in BROWSER_EXES and not new_window:
+            mine = [i for i in w.list_windows() if i.exe.lower() == exe]
+            if mine:
+                i = mine[0]
+                w.bring_to_front(i.hwnd)
+                rid = self._ref_for(i.hwnd, i.pid, i.start)
+                self.last_opened = rid
+                self.log("open_app", name=name, reuse=True)
+                head = (f"開いている {rid}「{i.title}」を前に出しました（新しい窓は開いていません）。"
+                        "別のページは key ctrl+t で新しいタブを開いてから、アドレス欄に打ってください")
+                try:
+                    text, _ = self.observe(rid, interactive=True)
+                    return head + "\n" + text
+                except Exception as e:
+                    return head + f"\n（部品を読めませんでした: {e}）"
         before = {i.hwnd for i in w.list_windows()}
         self.last_opened = None
         os.startfile(target)
@@ -988,8 +1023,28 @@ class Session:
             time.sleep(0.1)
         return None
 
+    def _honor_pause(self) -> None:
+        """Esc 2回で一時停止していたら、ご本人に「再開する／やめる」を聞いて待つ。
+        待つあいだご本人は自由に操作できる。再開したら、触られた印を付けて手の結果で確かめ直させる。"""
+        if not self.guard.paused or self.guard.stopped:
+            return
+        self.log("pause")
+        beacon.say("一時停止しています（Esc 2回）")
+        ans = confirm.ask("一時停止", "一時停止しています", "Escキーが2回押されたので、手を止めて待っています。"
+                          "そのあいだは自由に操作してかまいません。続けるときは「再開する」を押してください。",
+                          timeout=PAUSE_LIMIT_S, yes_label="再開する", no_label="やめる",
+                          heading="YUBISAKI は待っています", kind="pause")
+        self.log("pause_answer", answer=ans)
+        self.guard.paused = False
+        if ans == "yes":
+            self.guard._touched = "一時停止がありました。そのあいだに操作があったかもしれません"
+            beacon.say("再開します")
+            return
+        self.guard.request_stop("一時停止のまま時間切れになりました" if ans == "timeout" else "一時停止のあと、ご本人がやめました")
+
     def _steady(self) -> None:
         """止める指示なら止める。ご本人が触っている最中なら、手が止むのを少し待つ（諦めない）。"""
+        self._honor_pause()
         why = self.guard.interrupted()
         if why:
             raise ToolError(f"{why}ので止めました")
@@ -998,6 +1053,7 @@ class Session:
             raise ToolError(f"{self.guard.interrupted()}ので止めました")
 
     def _check_interrupt(self) -> None:
+        self._honor_pause()
         why = self.guard.interrupted()
         if why:
             raise ToolError(f"{why}ので止めました")

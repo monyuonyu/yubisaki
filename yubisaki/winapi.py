@@ -273,6 +273,20 @@ def list_windows() -> list[WinInfo]:
     return [window_info(h) for h in hs]
 
 
+def find_windows(title_prefix: str) -> list[WinInfo]:
+    """題名が title_prefix で始まる、見えている最上位の窓（ツール窓も含む。list_windows は外す）。"""
+    hs: list[int] = []
+
+    @WNDENUMPROC
+    def cb(h, _):
+        if user32.IsWindowVisible(h) and window_text(h).startswith(title_prefix):
+            hs.append(h)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return [window_info(h) for h in hs]
+
+
 def bring_to_front(hwnd) -> bool:
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
