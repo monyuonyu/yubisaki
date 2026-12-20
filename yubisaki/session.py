@@ -324,8 +324,31 @@ class Session:
             return l + round(x / scale), t + round(y / scale)
         return x, y
 
-    def _front(self, info) -> None:
-        if not w.bring_to_front(info.hwnd):
+    def _front(self, info, node=None) -> None:
+        """前面に出す。この機体のように前面の取り合いの制限が強い（ForegroundLockTimeout が最大）と
+        プログラムからは出せないので、最後は人と同じく入れ先の部品をクリックして前面にする。"""
+        ok = w.bring_to_front(info.hwnd)
+        if not ok and node is not None and node.rect[2] > 0 and node.rect[3] > 0 and not w.user_holding_modifier():
+            x, y = node.center
+            hit = w.top_level_of(w.user32.WindowFromPoint(w.wt.POINT(x, y)))
+            if hit and w.window_pid(hit) == info.pid:
+                w.mouse_click(x, y)
+                time.sleep(0.08)
+                fg = w.foreground()
+                ok = bool(fg and w.window_pid(fg) == info.pid)
+        if not ok:
+            # UIA の SetFocus は前面の取り合いの制限を受けにくい（通知が前面を握っているとき用）
+            try:
+                if node is not None:
+                    uia.do_pattern(node, "focus")
+                else:
+                    uia.automation().ElementFromHandle(info.hwnd).SetFocus()
+            except Exception:
+                pass
+            time.sleep(0.05)
+            fg = w.foreground()
+            ok = bool(fg and w.window_pid(fg) == info.pid)
+        if not ok:
             fg = w.foreground()
             if not fg or w.window_pid(fg) != info.pid:
                 who = f"「{w.window_text(fg)}」（{os.path.basename(w.process_image(w.window_pid(fg)))}）" if fg else "不明"
@@ -347,7 +370,9 @@ class Session:
                         uia.do_pattern(node, act)
                         return f"UIA の {act} で押しました（ポインタは動かしていません）"
             x, y = self._point(info, step, node)
-            self._front(info)
+            # 前面に出せなくても、押す点に対象の窓が見えていれば押す（押せば Windows が前面にする）
+            if not w.bring_to_front(info.hwnd):
+                time.sleep(0.05)
             self._check_point(info, x, y)
             if w.user_holding_modifier():
                 raise ToolError("Shift・Ctrl・Alt・Win が押されているので、クリックしません")
@@ -366,9 +391,9 @@ class Session:
             return "UIA で値を入れました（IME を通していません）"
         if op == "type":
             text = step.get("text", "")
+            self._front(info, node)
             if node is not None:
                 uia.do_pattern(node, "focus")
-            self._front(info)
             for i in range(0, len(text), TYPE_CHUNK):
                 fg = w.foreground()
                 if not fg or w.window_pid(fg) != info.pid:
@@ -382,14 +407,16 @@ class Session:
             return f"{len(text)} 字を打ちました"
         if op == "key":
             seq, bare = self._parse_key(step.get("key", ""))
-            self._front(info)
+            self._front(info, node)
+            if node is not None:
+                uia.do_pattern(node, "focus")
             if bare and w.ime_open(w.foreground()):
                 raise ToolError("IME がオンなので、文字のキーは押しません（文字は type で入れてください）")
             w.send_keys(seq)
             return f"{step.get('key')} を押しました"
         if op == "scroll":
             x, y = self._point(info, step, node)
-            self._front(info)
+            w.bring_to_front(info.hwnd)
             self._check_point(info, x, y)
             w.mouse_wheel(x, y, int(step.get("amount", 3)), bool(step.get("horizontal")))
             return f"({x},{y}) で {step.get('amount', 3)} 段スクロールしました"

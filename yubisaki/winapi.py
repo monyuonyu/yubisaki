@@ -269,7 +269,18 @@ def bring_to_front(hwnd) -> bool:
             user32.AttachThreadInput(me, other, False)
     if foreground() == hwnd:
         return True
-    # 3) 最後の手
+    # 3) Alt を押している間は前面の取り合いの制限が外れる。Alt を単独で押して離すと
+    #    相手のメニューが開くので、割り当ての無いキー（0x88）を挟んでから離す
+    try:
+        send_keys([(0x12, False)])
+        user32.SetForegroundWindow(hwnd)
+        send_keys([(0x88, False), (0x88, True)])
+    finally:
+        send_keys([(0x12, True)])
+    time.sleep(0.03)
+    if foreground() == hwnd:
+        return True
+    # 4) 最後の手
     user32.SwitchToThisWindow(hwnd, True)
     time.sleep(0.05)
     return foreground() == hwnd
