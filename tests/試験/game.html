@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>落ちものテスト</title>
+<style>
+  body { margin: 0; background: #f4f6f9; font-family: "Yu Gothic UI", sans-serif; color: #1f2329;
+         display: flex; gap: 28px; justify-content: center; align-items: flex-start; padding-top: 24px; }
+  canvas { background: #ffffff; border: 2px solid #c9ced6; }
+  .side { width: 220px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .big { font-size: 28px; font-weight: bold; }
+  .keys { font-size: 13px; line-height: 1.8; color: #4a525c; margin-top: 16px; }
+  #state { margin-top: 12px; font-weight: bold; }
+</style>
+</head>
+<body>
+<canvas id="board" width="300" height="600" aria-label="盤面"></canvas>
+<div class="side">
+  <h1>落ちものテスト</h1>
+  <div>消した列</div><div class="big" id="lines">0</div>
+  <div>点数</div><div class="big" id="score">0</div>
+  <div>次</div><canvas id="next" width="120" height="80"></canvas>
+  <div id="state">遊んでいます</div>
+  <div class="keys">← → 動かす<br>↑ 回す<br>↓ 1段下げる<br>Space 一気に落とす<br>P 一時停止・再開<br>R やり直し</div>
+</div>
+<script>
+// 速さは ?ms=落ちる間隔（既定 1000）
+const MS = Number(new URLSearchParams(location.search).get("ms")) || 1000;
+const W = 10, H = 20, S = 30;
+const COLORS = ["#2f6feb", "#e8833a", "#3aa76d", "#d14343", "#8a5cd1", "#c9a227", "#2bb3c0"];
+const SHAPES = [
+  [[1, 1, 1, 1]], [[1, 0, 0], [1, 1, 1]], [[0, 0, 1], [1, 1, 1]], [[1, 1], [1, 1]],
+  [[0, 1, 1], [1, 1, 0]], [[0, 1, 0], [1, 1, 1]], [[1, 1, 0], [0, 1, 1]],
+];
+let grid, cur, nxt, lines, score, paused, over, timer;
+const ctx = document.getElementById("board").getContext("2d");
+const nctx = document.getElementById("next").getContext("2d");
+function piece() { const k = Math.floor(Math.random() * SHAPES.length); return { m: SHAPES[k].map(r => r.slice()), c: k, x: 3, y: 0 }; }
+function fits(p, dx, dy, m) {
+  m = m || p.m;
+  for (let y = 0; y < m.length; y++) for (let x = 0; x < m[y].length; x++) {
+    if (!m[y][x]) continue;
+    const nx = p.x + x + dx, ny = p.y + y + dy;
+    if (nx < 0 || nx >= W || ny >= H || (ny >= 0 && grid[ny][nx] >= 0)) return false;
+  }
+  return true;
+}
+function rotate(m) { return m[0].map((_, i) => m.map(r => r[i]).reverse()); }
+function lock() {
+  cur.m.forEach((r, y) => r.forEach((v, x) => { if (v && cur.y + y >= 0) grid[cur.y + y][cur.x + x] = cur.c; }));
+  let n = 0;
+  grid = grid.filter(r => { if (r.every(v => v >= 0)) { n++; return false; } return true; });
+  while (grid.length < H) grid.unshift(Array(W).fill(-1));
+  lines += n; score += [0, 100, 300, 500, 800][n];
+  cur = nxt; nxt = piece();
+  if (!fits(cur, 0, 0)) { over = true; setState("おしまい（R でやり直し）"); }
+}
+function step() { if (paused || over) return; if (fits(cur, 0, 1)) cur.y++; else lock(); draw(); }
+function cell(c, x, y, color) { c.fillStyle = color; c.fillRect(x * S + 1, y * S + 1, S - 2, S - 2); }
+function draw() {
+  ctx.clearRect(0, 0, W * S, H * S);
+  grid.forEach((r, y) => r.forEach((v, x) => { if (v >= 0) cell(ctx, x, y, COLORS[v]); }));
+  if (!over) cur.m.forEach((r, y) => r.forEach((v, x) => { if (v) cell(ctx, cur.x + x, cur.y + y, COLORS[cur.c]); }));
+  nctx.clearRect(0, 0, 120, 80);
+  nxt.m.forEach((r, y) => r.forEach((v, x) => { if (v) { nctx.fillStyle = COLORS[nxt.c]; nctx.fillRect(x * 24 + 10, y * 24 + 10, 22, 22); } }));
+  document.getElementById("lines").textContent = lines;
+  document.getElementById("score").textContent = score;
+}
+function setState(s) { document.getElementById("state").textContent = s; }
+function reset() {
+  grid = Array.from({ length: H }, () => Array(W).fill(-1));
+  cur = piece(); nxt = piece(); lines = 0; score = 0; paused = false; over = false;
+  setState("遊んでいます"); clearInterval(timer); timer = setInterval(step, MS); draw();
+}
+document.addEventListener("keydown", e => {
+  if (e.key === "r" || e.key === "R") { reset(); return; }
+  if (e.key === "p" || e.key === "P") { if (!over) { paused = !paused; setState(paused ? "一時停止中（P で再開）" : "遊んでいます"); } return; }
+  if (paused || over) return;
+  if (e.key === "ArrowLeft" && fits(cur, -1, 0)) cur.x--;
+  else if (e.key === "ArrowRight" && fits(cur, 1, 0)) cur.x++;
+  else if (e.key === "ArrowDown") step();
+  else if (e.key === "ArrowUp") { const m = rotate(cur.m); if (fits(cur, 0, 0, m)) cur.m = m; }
+  else if (e.key === " ") { while (fits(cur, 0, 1)) cur.y++; lock(); }
+  else return;
+  e.preventDefault(); draw();
+});
+reset();
+</script>
+</body>
+</html>
