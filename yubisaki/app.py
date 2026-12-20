@@ -36,6 +36,24 @@ LOGDIR = os.path.join(HOME, "log")
 ICONDIR = os.path.join(HOME, "icons")
 PKG = os.path.dirname(os.path.abspath(__file__))
 HOTKEY_TEXT = "Ctrl+Alt+Space"
+SETTINGS = os.path.join(HOME, "settings.json")
+MODELS = [("claude-opus-5-5", "Opus 5.5（賢い・既定）"), ("claude-sonnet-5-5", "Sonnet 5.5（速い）"),
+          ("claude-haiku-5-5", "Haiku 5.5（いちばん速い・軽い）")]
+DEFAULT_MODEL = MODELS[0][0]
+
+
+def load_settings() -> dict:
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(d: dict) -> None:
+    os.makedirs(HOME, exist_ok=True)
+    with open(SETTINGS, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
 
 SYSTEM_PROMPT = (
     "必ず日本語で考え、日本語で書いてください（途中のひとことも）。"
@@ -162,7 +180,8 @@ def icon_paths() -> dict[str, str]:
 class Tray(threading.Thread):
     """通知領域のアイコンと、全体のショートカットキー。起きたことは q に入れる。"""
 
-    MENU = [(1, "開く"), (2, "止める"), (3, "新しい会話"), (4, "記録のフォルダを開く"), (0, None), (9, "終了")]
+    MENU = [(1, "開く"), (2, "止める"), (3, "新しい会話"), ("model", "モデル"), (4, "記録のフォルダを開く"), (0, None),
+            (9, "終了")]
 
     def __init__(self, q: queue.Queue):
         super().__init__(daemon=True)
@@ -171,6 +190,7 @@ class Tray(threading.Thread):
         self.icons = {}
         self.ready = threading.Event()
         self.hotkey_ok = False
+        self.model = DEFAULT_MODEL  # メニューの印のため（App が書き換える）
 
     def set_state(self, state: str) -> None:
         if self.hwnd:
@@ -193,16 +213,23 @@ class Tray(threading.Thread):
 
     def _menu(self) -> None:
         m = user32.CreatePopupMenu()
+        subs = []
         for i, text in self.MENU:
             if text is None:
                 user32.AppendMenuW(m, 0x800, 0, None)  # MF_SEPARATOR
+            elif i == "model":
+                sub = user32.CreatePopupMenu()
+                subs.append(sub)
+                for k, (mid, label) in enumerate(MODELS):
+                    user32.AppendMenuW(sub, 0x8 if mid == self.model else 0, 21 + k, label)  # MF_CHECKED
+                user32.AppendMenuW(m, 0x10, sub, text)  # MF_POPUP
             else:
                 user32.AppendMenuW(m, 0, i, text)
         pt = wt.POINT()
         user32.GetCursorPos(ctypes.byref(pt))
         user32.SetForegroundWindow(self.hwnd)  # これが無いと、外をクリックしてもメニューが閉じない
         cmd = user32.TrackPopupMenu(m, 0x0100 | 0x0080, pt.x, pt.y, 0, self.hwnd, None)  # RETURNCMD|NONOTIFY
-        user32.DestroyMenu(m)
+        user32.DestroyMenu(m)  # 子のメニューも一緒に消える
         if cmd:
             self.q.put(("menu", cmd))
 
@@ -326,6 +353,7 @@ class Runner:
         self.proc: subprocess.Popen | None = None
         self.session_id: str | None = None
         self.stopping = False
+        self.model = DEFAULT_MODEL
 
     @property
     def busy(self) -> bool:
@@ -335,7 +363,7 @@ class Runner:
         claude = find_claude()
         if not claude:
             return "Claude Code が見つかりません。インストールして、ログインしてください。"
-        args = [claude, "-p", "--model", "opus", "--output-format", "stream-json", "--verbose",
+        args = [claude, "-p", "--model", self.model, "--output-format", "stream-json", "--verbose",
                 "--tools", "", "--mcp-config", mcp_config(), "--strict-mcp-config",
                 "--allowedTools", "mcp__yubisaki__*", "--append-system-prompt", SYSTEM_PROMPT]
         if self.session_id:
@@ -347,7 +375,7 @@ class Runner:
         self.proc = subprocess.Popen(args, cwd=WORK, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
                                      creationflags=0x08000000 | 0x00000200)  # NO_WINDOW | NEW_PROCESS_GROUP
-        log("start", self.proc.pid, "resume" if "--resume" in args else "new", text[:80])
+        log("start", self.proc.pid, self.model, "resume" if "--resume" in args else "new", text[:80])
         threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
         return None
 
@@ -376,6 +404,13 @@ class Runner:
                         self.q.put(("think", c["text"].strip()))
             elif t == "result":
                 self.session_id = ev.get("session_id") or self.session_id
+                u = ev.get("usage") or {}
+                log("usage", self.model, json.dumps({"turns": ev.get("num_turns"), "ms": ev.get("duration_ms"),
+                                                     "in": u.get("input_tokens"), "out": u.get("output_tokens"),
+                                                     "cache_read": u.get("cache_read_input_tokens"),
+                                                     "cache_write": u.get("cache_creation_input_tokens"),
+                                                     "usd": ev.get("total_cost_usd"),
+                                                     "models": list((ev.get("modelUsage") or {}).keys())}))
                 self.q.put(("result", ev.get("result") or "", bool(ev.get("is_error")),
                             ev.get("duration_ms", 0), ev.get("num_turns", 0)))
         code = proc.wait()
@@ -411,6 +446,8 @@ class App:
         self.listener = BeaconListener(self.q)
         self.listener.start()
         self.runner = Runner(self.q)
+        self.settings = load_settings()
+        self._set_model(args.model or self.settings.get("model") or DEFAULT_MODEL, save=False)
         self.state = "idle"
         self.transcript: list[str] = []
         self.pending_think: str | None = None
@@ -518,6 +555,13 @@ class App:
         self.text.insert("end", prefix + s + "\n", kind)
         self.text.configure(state="disabled")
         self.text.see("end")
+
+    def _set_model(self, model: str, save: bool = True) -> None:
+        self.runner.model = model
+        self.tray.model = model
+        if save:
+            self.settings["model"] = model
+            save_settings(self.settings)
 
     def _flush_think(self) -> None:
         if self.pending_think:
@@ -670,6 +714,9 @@ class App:
                 os.startfile(LOGDIR)
             elif cmd == 9:
                 self.quit()
+            elif 21 <= cmd < 21 + len(MODELS):
+                self._set_model(MODELS[cmd - 21][0])
+                self._add("note", f"モデルを {MODELS[cmd - 21][1]} にしました（次に頼むときから）。")
         elif kind == "cursor":
             self._cursor_event(ev[1])
         elif kind == "step":
@@ -730,6 +777,7 @@ def main() -> None:
     ap.add_argument("--ask", default="")
     ap.add_argument("--exit-when-done", action="store_true")
     ap.add_argument("--transcript", default="")
+    ap.add_argument("--model", default="", help="試験用。設定より優先する")
     args = ap.parse_args()
     w.set_dpi_aware()
     mutex = kernel32.CreateMutexW(None, False, "Local\\yubisaki-app")  # noqa: F841（終わるまで持つ）
