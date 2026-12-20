@@ -67,8 +67,8 @@ SYSTEM_PROMPT = (
     "わからないことや、やってよいか迷うことは、操作せずに聞き返してください。"
     "速さがいちばん大事です。往復を減らすため: 試し（live=false）は使わない。1回の act にできるだけ多くの手をまとめる"
     "（act の結果に変わった部品が出るので、続けて observe しなくてよいことが多い）。キー入力で済むならボタンを1つずつ押さず、"
-    "type や key でまとめて打つ。open_app は開いた窓の部品も返すので、"
-    "そのまま act してよい。windows は窓がどれかわからないときだけ。画像は文字で足りないときだけ。"
+    "type や key でまとめて打つ。open_app は開いた窓の部品も返すので、そのまま act してよい。"
+    "open_app の steps で、開いてすぐ打つ手（文字など）も一緒に渡せる。保存は save_as で1回で。windows は窓がどれかわからないときだけ。画像は文字で足りないときだけ。"
 )
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -352,45 +352,82 @@ def describe_tool(name: str, inp: dict) -> str:
         return f"{inp.get('name', '')}を開いています"
     if name == "close_app":
         return "窓を閉じています"
+    if name == "save_as":
+        return "名前を付けて保存しています"
     if name in ("stop", "resume", "status"):
         return {"stop": "止めています", "resume": "再開しています", "status": "様子を確かめています"}[name]
     return name
 
 
 class Runner:
-    """claude -p を1回走らせ、流れてくる出来事を q に入れる。"""
+    """Claude Code を起動したままにして、頼みごとを流し込む（--input-format stream-json）。
+
+    頼むたびに起動すると、起動と yubisaki への接続で約3秒かかり、キャッシュも書き直しになった（2026-12-20 に測定）。
+    止めたとき・モデルを変えたとき・新しい会話のときは、プロセスを終えて次に頼むときに立ち上げ直す
+    （止めたあとは --resume で会話を続ける）。
+    """
 
     def __init__(self, q: queue.Queue):
         self.q = q
         self.proc: subprocess.Popen | None = None
         self.session_id: str | None = None
         self.stopping = False
+        self.turn = False          # 頼みごとを処理している最中か
         self.model = DEFAULT_MODEL
         self.effort = "low"  # 速さ優先（考える量を減らす）
+        self.lock = threading.Lock()
 
     @property
     def busy(self) -> bool:
+        return self.turn
+
+    @property
+    def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def warm(self) -> str | None:
+        """先に立ち上げておく（最初の頼みごとから速く）。"""
+        with self.lock:
+            if self.alive:
+                return None
+            claude = find_claude()
+            if not claude:
+                return "Claude Code が見つかりません。インストールして、ログインしてください。"
+            args = [claude, "-p", "--model", self.model, "--effort", self.effort,
+                    "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                    # CLI の道具も使う。許可の判断は Claude Code の auto モードに任せる（2026-12-20 作者）
+                    "--permission-mode", "auto", "--mcp-config", mcp_config(), "--strict-mcp-config",
+                    "--allowedTools", "mcp__yubisaki__*",
+                    # 文脈を少し軽くする（スキルの一覧・毎回変わる部分・Chrome の道具を入れない）
+                    "--disable-slash-commands", "--exclude-dynamic-system-prompt-sections", "--no-chrome",
+                    "--append-system-prompt", SYSTEM_PROMPT]
+            if self.session_id:
+                args += ["--resume", self.session_id]
+            # yubisaki の道具を最初から見せる（道具探しの往復を1回減らす）
+            env = dict(os.environ, ENABLE_TOOL_SEARCH="false")
+            self.proc = subprocess.Popen(args, cwd=WORK, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+                                         creationflags=0x08000000 | 0x00000200)  # NO_WINDOW | NEW_PROCESS_GROUP
+            log("warm", self.proc.pid, self.model, "resume" if self.session_id else "new")
+            threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+            return None
+
     def start(self, text: str) -> str | None:
-        claude = find_claude()
-        if not claude:
-            return "Claude Code が見つかりません。インストールして、ログインしてください。"
-        args = [claude, "-p", "--model", self.model, "--effort", self.effort, "--output-format", "stream-json", "--verbose",
-                # CLI の道具も使う。許可の判断は Claude Code の auto モードに任せる（2026-12-20 作者）
-                "--permission-mode", "auto", "--mcp-config", mcp_config(), "--strict-mcp-config",
-                "--allowedTools", "mcp__yubisaki__*", "--append-system-prompt", SYSTEM_PROMPT]
-        if self.session_id:
-            args += ["--resume", self.session_id]
-        args += ["--", text]
+        err = self.warm()
+        if err:
+            return err
         # 前面にいるこのアプリから、孫の yubisaki に前面を取る許しを渡す
         user32.AllowSetForegroundWindow(-1)
         self.stopping = False
-        self.proc = subprocess.Popen(args, cwd=WORK, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
-                                     creationflags=0x08000000 | 0x00000200)  # NO_WINDOW | NEW_PROCESS_GROUP
-        log("start", self.proc.pid, self.model, "resume" if "--resume" in args else "new", text[:80])
-        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+        self.turn = True
+        msg = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
+        try:
+            self.proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
+            self.proc.stdin.flush()
+        except OSError as e:
+            self.turn = False
+            return f"Claude Code に渡せませんでした: {e}"
+        log("ask", self.proc.pid, self.model, text[:80])
         return None
 
     def _read(self, proc: subprocess.Popen) -> None:
@@ -410,7 +447,7 @@ class Runner:
                 bad = [s["name"] for s in ev.get("mcp_servers", []) if s.get("status") != "connected"]
                 if bad:
                     self.q.put(("error", "yubisaki につながりませんでした: " + ", ".join(bad)))
-            elif t == "assistant":
+            elif t == "assistant" and self.turn:
                 for c in (ev.get("message") or {}).get("content") or []:
                     if c.get("type") == "tool_use":
                         self.q.put(("step", describe_tool(c.get("name", ""), c.get("input") or {})))
@@ -425,19 +462,42 @@ class Runner:
                                                      "cache_write": u.get("cache_creation_input_tokens"),
                                                      "usd": ev.get("total_cost_usd"),
                                                      "models": list((ev.get("modelUsage") or {}).keys())}))
-                self.q.put(("result", ev.get("result") or "", bool(ev.get("is_error")),
-                            ev.get("duration_ms", 0), ev.get("num_turns", 0)))
+                if self.turn:
+                    self.q.put(("result", ev.get("result") or "", bool(ev.get("is_error")),
+                                ev.get("duration_ms", 0), ev.get("num_turns", 0)))
+                    self.turn = False
+                    self.q.put(("end", 0, False))
         code = proc.wait()
-        log("end", proc.pid, code)
-        self.q.put(("end", code, self.stopping))
+        log("exit", proc.pid, code)
+        if self.proc is proc:
+            self.proc = None
+        if self.turn:  # 頼みごとの途中で終わった
+            self.turn = False
+            self.q.put(("end", code, self.stopping))
 
-    def stop(self) -> None:
-        if self.busy:
-            self.stopping = True
+    def _kill(self) -> None:
+        if self.alive:
             # 孫の yubisaki ごと止める（自分が起動した木だけ）
             subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True,
                            creationflags=0x08000000)
-            log("stop", self.proc.pid)
+            log("kill", self.proc.pid)
+
+    def stop(self) -> None:
+        if self.turn:
+            self.stopping = True
+            self._kill()
+
+    def restart(self, new_chat: bool = False) -> None:
+        """モデルを変えた・新しい会話。今のプロセスを終えて、裏で立ち上げ直す。"""
+        if new_chat:
+            self.session_id = None
+        self._kill()
+        self.proc = None
+        threading.Thread(target=self.warm, daemon=True).start()
+
+    def shutdown(self) -> None:
+        self.stopping = True
+        self._kill()
 
 
 # ---------------------------------------------------------------- 画面（tkinter）
@@ -463,6 +523,7 @@ class App:
         self.settings = load_settings()
         self._set_model(args.model or self.settings.get("model") or DEFAULT_MODEL, save=False)
         self.runner.effort = args.effort or self.settings.get("effort") or "low"
+        self.root.after(300, lambda: threading.Thread(target=self.runner.warm, daemon=True).start())
         self.state = "idle"
         self.transcript: list[str] = []
         self.pending_think: str | None = None
@@ -474,7 +535,8 @@ class App:
         if not self.tray.hotkey_ok:
             self._add("note", f"{HOTKEY_TEXT} はほかのアプリが使っていました。右下のアイコンから開いてください。")
         if args.ask:
-            self.root.after(800, lambda: (self.show(), self.entry.insert(0, args.ask), self.submit()))
+            # 試験: 立ち上がるのを待ってから頼む（起動の時間を測りに入れない）
+            self.root.after(6000, lambda: (self.show(), self.entry.insert(0, args.ask), self.submit()))
 
     def px(self, v: float) -> int:
         return round(v * self.scale)
@@ -572,11 +634,14 @@ class App:
         self.text.see("end")
 
     def _set_model(self, model: str, save: bool = True) -> None:
+        changed = self.runner.model != model
         self.runner.model = model
         self.tray.model = model
         if save:
             self.settings["model"] = model
             save_settings(self.settings)
+            if changed and not self.runner.busy:
+                self.runner.restart()
 
     def _flush_think(self) -> None:
         if self.pending_think:
@@ -629,7 +694,7 @@ class App:
     def new_chat(self) -> None:
         if self.runner.busy:
             return
-        self.runner.session_id = None
+        self.runner.restart(new_chat=True)
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.configure(state="disabled")
@@ -771,7 +836,7 @@ class App:
                 self.root.after(1500, self.quit)
 
     def quit(self) -> None:
-        self.runner.stop()
+        self.runner.shutdown()
         self.tray.quit()
         if self.args.transcript:
             with open(self.args.transcript, "w", encoding="utf-8") as f:

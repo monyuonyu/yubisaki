@@ -30,6 +30,10 @@ class Client:
         return json.loads(self.p.stdout.readline())
 
     def tool(self, name, quiet=False, **args):
+        return self.call(name, args, quiet)
+
+    def call(self, name, args, quiet=False):
+        """引数を辞書で渡す（引数に name を含む道具のため）。"""
         t0 = time.perf_counter()
         r = self.rpc("tools/call", {"name": name, "arguments": args})["result"]
         ms = (time.perf_counter() - t0) * 1000

@@ -27,7 +27,7 @@ def main():
                                     "clientInfo": {"name": "e2e", "version": "0"}})
         check("initialize", init["result"]["serverInfo"]["name"] == "yubisaki")
         tools = c.rpc("tools/list")["result"]["tools"]
-        check("道具が8つ", len(tools) == 8, str(len(tools)))
+        check("道具が9つ", len(tools) == 9, str(len(tools)))
 
         wid = None
         for _ in range(10):

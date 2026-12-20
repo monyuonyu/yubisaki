@@ -6,6 +6,7 @@ import datetime as dt
 import glob
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 
@@ -764,7 +765,15 @@ class Session:
 
     # ---------------------------------------------------------------- そのほか
 
-    def open_app(self, name: str) -> str:
+    def open_app(self, name: str, steps: list[dict] | None = None, note: str = "") -> str:
+        """steps があれば、開いた窓にそのまま続けて打つ（往復を1回減らす。ref の要らない type・key・wait など）。"""
+        text = self._open_app(name)
+        rid = getattr(self, "last_opened", None)
+        if steps and rid:
+            return text + "\n--- 続けて打った手\n" + self.act(rid, steps, live=True, note=note)
+        return text
+
+    def _open_app(self, name: str) -> str:
         self._check_desktop()
         key = name.strip().lower()
         if any(b in key for b in NEVER_LAUNCH):
@@ -775,6 +784,7 @@ class Session:
         if target is None:
             raise ToolError(f"「{name}」は許可リストにも、スタートメニューにもありません（名前は完全に一致させてください）")
         before = {i.hwnd for i in w.list_windows()}
+        self.last_opened = None
         os.startfile(target)
         self.log("open_app", name=name, target=os.path.basename(target))
         # 起動直後の仮の窓（スプラッシュ）が本物と入れ替わることがある（電卓など）ので、
@@ -789,6 +799,7 @@ class Session:
                 if time.monotonic() - stable_since >= 0.6:
                     lines = [f"{self._ref_for(i.hwnd, i.pid, i.start)}「{i.title}」 {i.exe}" for i in new]
                     head = "起動しました: " + "、".join(lines)
+                    self.last_opened = self._ref_for(new[0].hwnd, new[0].pid, new[0].start)
                     # 往復を1回減らすため、開いた窓の操作できる部品をそのまま返す（このあとすぐ act できる）
                     try:
                         text, _ = self.observe(self._ref_for(new[0].hwnd, new[0].pid, new[0].start), interactive=True)
@@ -800,6 +811,89 @@ class Session:
         if last:
             return "起動しました（窓がまだ落ち着いていません。windows で確かめてください）"
         return "起動しましたが、10 秒以内に新しい窓が出ませんでした（windows で確かめてください）"
+
+    def save_as(self, window: str, path: str, note: str = "") -> str:
+        """「名前を付けて保存」を1回で: Ctrl+Shift+S → ファイル名を入れる → 保存 → 窓が閉じたのを確かめる。
+        同じ名前のファイルがあれば、上書きしてよいかをご本人に確かめる。"""
+        self._check_desktop()
+        info = self._resolve(window)
+        v = safety.check_window(info.exe, info.cls, info.title, info.integrity, self.own_il)
+        if v.level == "deny":
+            raise ToolError(v.reason)
+        if not re.match(r"^[A-Za-z]:\\", path or ""):
+            raise ToolError("保存先は C:\\… の形の完全なパスで指定してください")
+        folder = os.path.dirname(path)
+        if not os.path.isdir(folder):
+            raise ToolError(f"フォルダ「{folder}」がありません")
+        self._live_precheck()
+        overwrite = os.path.exists(path)
+        if overwrite and not self._confirm(info.title, f"「{path}」に上書きして保存する",
+                                           "同じ名前のファイルがあります（上書きすると元に戻せません）", note):
+            return "ご本人が上書きを許可しませんでした。保存していません"
+        before = {i.hwnd for i in w.list_windows() if i.pid == info.pid}
+        self.log("save_as", window=window, title=info.title, overwrite=overwrite)
+        self.guard.begin()
+        try:
+            beacon.say("名前を付けて保存")
+            self._run_step(info, {"op": "key", "key": "ctrl+shift+s"}, None)
+            dlg = self._wait_new_window(info.pid, before, 5)
+            if dlg is None:
+                raise ToolError("名前を付けて保存の窓が出ませんでした（このアプリは Ctrl+Shift+S で開かないのかもしれません）")
+            self._check_interrupt()
+            edit = btn = None
+            end = time.monotonic() + 3
+            while time.monotonic() < end and not (edit and btn):
+                time.sleep(0.15)
+                snap = uia.Snapshot(dlg.hwnd, self.registry).build()
+                edit = next((n for n in snap.nodes if n.kind == "edit" and n.name.startswith("ファイル名")), None)
+                btn = next((n for n in snap.nodes if n.kind == "button"
+                            and re.sub(r"\(&?S\)", "", n.name).strip() in ("保存", "Save")), None)
+            if not (edit and btn):
+                raise ToolError("保存の窓で、ファイル名の欄か保存のボタンが見つかりません（observe で確かめてください）")
+            beacon.point(*edit.center, "ファイル名を入れる")
+            uia.do_pattern(edit, "set_value", path)
+            self._check_interrupt()
+            beacon.point(*btn.center, "「保存」を押す")
+            uia.do_pattern(btn, "invoke")
+            # 上書きの確かめの窓が出たら、ご本人が許可済みなので「はい」を押す
+            end = time.monotonic() + 6
+            while time.monotonic() < end:
+                time.sleep(0.15)
+                if not (w.user32.IsWindow(dlg.hwnd) and w.user32.IsWindowVisible(dlg.hwnd)):
+                    break
+                pop = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd not in before and i.hwnd != dlg.hwnd]
+                if pop and overwrite:
+                    ps = uia.Snapshot(pop[0].hwnd, self.registry).build()
+                    yes = next((n for n in ps.nodes if n.kind == "button" and n.name.startswith("はい")), None)
+                    if yes:
+                        uia.do_pattern(yes, "invoke")
+                        overwrite = False
+                        continue
+                if pop:
+                    return f"保存の窓の上に「{pop[0].title}」が出ました。observe で確かめてください"
+            else:
+                return "保存の窓が閉じません。observe で確かめてください"
+            time.sleep(0.2)
+            title = w.window_text(info.hwnd)
+            exists = os.path.exists(path)
+            return (f"保存しました: {path}（窓の題名は「{title}」）" if exists
+                    else f"保存の窓は閉じましたが、{path} が見当たりません。observe で確かめてください")
+        finally:
+            self.guard.end()
+
+    def _wait_new_window(self, pid: int, before: set, seconds: float):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            new = [i for i in w.list_windows() if i.pid == pid and i.hwnd not in before]
+            if new:
+                return new[0]
+            time.sleep(0.1)
+        return None
+
+    def _check_interrupt(self) -> None:
+        why = self.guard.interrupted()
+        if why:
+            raise ToolError(f"{why}ので止めました")
 
     @staticmethod
     def _start_menu(name: str) -> str | None:

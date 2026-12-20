@@ -1,0 +1,77 @@
+"""往復を減らす道具の試験: open_app の steps と save_as。
+
+メモ帳で試す。メモ帳は前回のタブ（ご本人のもの）を復元して開くことがあるので、窓ごとは閉じない。
+試験で作ったタブだけ Ctrl+W で閉じる。
+"""
+import os
+import re
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, REPO)
+sys.coinit_flags = 0
+from mcpclient import Client, check, results  # noqa: E402
+from yubisaki import winapi as w  # noqa: E402
+
+DIR = os.path.join(REPO, "out", "試験の保存")
+PATH = os.path.join(DIR, "まとめて保存.txt")
+
+
+def press_confirm(answer):
+    """確認の窓が出たら、指定のボタンをマウスで押す（人の代わり）。"""
+    t0 = time.time()
+    while time.time() - t0 < 20:
+        for i in w.list_windows():
+            if i.title.startswith("yubisaki の確認"):
+                time.sleep(0.8)
+                l, t, r, b = w.window_rect(i.hwnd)
+                w.mouse_click(r - 90 if answer == "許可する" else r - 220, b - 35)
+                return
+        time.sleep(0.2)
+
+
+def main():
+    os.makedirs(DIR, exist_ok=True)
+    if os.path.exists(PATH):
+        os.remove(PATH)
+    c = Client()
+    try:
+        c.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                             "clientInfo": {"name": "e2e", "version": "0"}})
+        t0 = time.perf_counter()
+        out, _, err, _ = c.call("open_app", {"name": "メモ帳", "steps": [
+            {"op": "key", "key": "ctrl+n"}, {"op": "type", "text": "まとめて打った文\n2行目"}]})
+        print(f"[open_app+steps {time.perf_counter() - t0:.1f}秒]")
+        check("open_app の steps で開いてすぐ打てる", "続けて打った手" in out and "失敗" not in out.split("続けて打った手")[-1], out[-600:])
+        m = re.search(r"起動しました: (w\d+)", out)
+        wid = m.group(1) if m else None
+        check("開いた窓の id が返る", wid is not None)
+        if not wid:
+            return
+        t0 = time.perf_counter()
+        out, _, err, _ = c.tool("save_as", window=wid, path=PATH)
+        print(f"[save_as {time.perf_counter() - t0:.1f}秒]")
+        check("save_as で保存できる", "保存しました" in out, out)
+        body = open(PATH, encoding="utf-8").read() if os.path.exists(PATH) else ""
+        check("中身が正しい", body.replace("\r\n", "\n") == "まとめて打った文\n2行目", repr(body))
+
+        th = threading.Thread(target=press_confirm, args=("やめる",))
+        th.start()
+        out, _, _, _ = c.tool("save_as", window=wid, path=PATH)
+        th.join()
+        check("同じ名前なら確認が出て、やめると保存しない", "許可しませんでした" in out, out)
+
+        out, _, _, _ = c.tool("save_as", window=wid, path="相対パス.txt")
+        check("完全なパスでないと断る", "完全なパス" in out, out)
+        c.tool("act", window=wid, live=True, steps=[{"op": "key", "key": "ctrl+w"}], quiet=True)  # 試験のタブだけ閉じる
+    finally:
+        c.close()
+    print(f"結果: {sum(results)}/{len(results)} 通過")
+
+
+if __name__ == "__main__":
+    main()

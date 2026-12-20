@@ -23,6 +23,7 @@ INSTRUCTIONS = """yubisaki は Windows の画面を操作する道具です。�
   observe の各行の先頭の数字が部品の番号（ref）。行頭の + は前回から増えた部品、~ は変わった部品。
 迷ったら、まず画面全体で様子を見て、操作する窓が決まったら窓ごとに切り替えるとよい。
 act は最大 12 手をまとめて実行する。既定は試し（live=false）。本当に動かすときは live=true。
+往復を減らす道具: open_app の steps（開いてすぐ打つ手）、save_as（名前を付けて保存を1回で）。
 expect を付けると、その手の後に期待した文字が出るまで待って確かめる（窓ごとのとき）。
 送信・削除・支払いなどの危ない手は、画面にご本人への確認の窓が出る（座標で押すときも、その点の部品の名前で判定する）。
 パスワードの欄・端末の窓・管理者の窓には入力しない。ご本人がキーやマウスに触ると、その場で止まる。
@@ -79,7 +80,16 @@ TOOLS = [
          "required": ["window", "steps"]}},
     {"name": "open_app", "description": "アプリを起動する。許可リスト（メモ帳・電卓・ペイント・エクスプローラー・設定・Edge など）か、"
                                         "スタートメニューの名前と完全に一致するものだけ。端末は起動しない。",
-     "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
+     "inputSchema": {"type": "object", "properties": {
+         "name": {"type": "string"},
+         "steps": {"type": "array", "items": STEP, "maxItems": 12,
+                   "description": "開いた窓に続けて打つ手（本番で動く。ref の要らない type・key・wait など）。往復が1回減る"},
+         "note": {"type": "string"}}, "required": ["name"]}},
+    {"name": "save_as", "description": "「名前を付けて保存」を1回で行う（Ctrl+Shift+S → ファイル名 → 保存 → 閉じたのを確かめる）。"
+                                       "メモ帳など標準の保存の窓を使うアプリで。同じ名前のファイルがあればご本人に確かめる。",
+     "inputSchema": {"type": "object", "properties": {
+         "window": {"type": "string"}, "path": {"type": "string", "description": "C:\\… の完全なパス"},
+         "note": {"type": "string"}}, "required": ["window", "path"]}},
     {"name": "close_app", "description": "窓を閉じる（WM_CLOSE。保存の確認は残る）。",
      "inputSchema": {"type": "object", "properties": {"window": {"type": "string"}}, "required": ["window"]}},
     {"name": "stop", "description": "操作を止める。再開には resume が要る。", "inputSchema": {"type": "object", "properties": {}}},
@@ -126,7 +136,9 @@ class Server:
             if name == "act":
                 return _text(s.act(args["window"], args.get("steps") or [], bool(args.get("live")), args.get("note", "")))
             if name == "open_app":
-                return _text(s.open_app(args["name"]))
+                return _text(s.open_app(args["name"], args.get("steps"), args.get("note", "")))
+            if name == "save_as":
+                return _text(s.save_as(args["window"], args["path"], args.get("note", "")))
             if name == "close_app":
                 return _text(s.close_app(args["window"]))
             if name == "stop":
