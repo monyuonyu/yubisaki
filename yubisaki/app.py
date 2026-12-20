@@ -513,6 +513,7 @@ class App:
         self.tk = tk
         self.args = args
         self.q: queue.Queue = queue.Queue()
+        self.queued: list[str] = []  # 作業中に打たれた追加の指示
         self.root = tk.Tk()
         self.root.withdraw()
         self.scale = user32.GetDpiForSystem() / 96  # DPI に対応して起動しているので物理 px で描く
@@ -606,7 +607,7 @@ class App:
         return int(self.panel.wm_frame(), 16)
 
     def show(self) -> None:
-        self._place(self.H_BUSY if self.runner.busy else self.H)
+        self._place(self.H)
         self.panel.deiconify()
         self.panel.lift()
         self.panel.update_idletasks()
@@ -645,6 +646,14 @@ class App:
             if changed and not self.runner.busy:
                 self.runner.restart()
 
+    def _tick(self) -> None:
+        """作業中は1秒ごとに経過時間を出す（長いダウンロードでも動いていると分かるように）。"""
+        if getattr(self, "busy_since", None) is None:
+            return
+        sec = int(time.monotonic() - self.busy_since)
+        self.status.configure(text=f"作業中 {sec // 60}:{sec % 60:02d} ・ {self.cur_step[:34]}")
+        self.root.after(1000, self._tick)
+
     def _flush_think(self) -> None:
         if self.pending_think:
             self._add("think", self.pending_think.replace("**", ""))
@@ -660,15 +669,19 @@ class App:
         busy = state == "busy"
         self.btn.configure(text="止める" if busy else "頼む", bg="#d14343" if busy else "#2f6feb",
                            activebackground="#b33636" if busy else "#2559c4")
-        self.entry.configure(state="disabled" if busy else "normal")
+        self.entry.configure(state="normal")
         if busy:
-            self.body.pack_forget()
-            self.hint.configure(text="Esc を2回か「止める」で止まります（触れるだけでは止まりません）")
+            # 作業中も入力欄は残す（追加の指示を打てる）。経過時間と今の手を上に出す（12/20 作者）
+            if getattr(self, "busy_since", None) is None:
+                self.busy_since = time.monotonic()
+                self.cur_step = msg or label
+                self._tick()
+            self.hint.configure(text="追加の指示は打って Enter（今の手のあとで伝えます） ・ Esc を2回か「止める」で止まります")
         else:
-            self.body.pack(fill="both", expand=True, padx=12, before=self.entry.master)
+            self.busy_since = None
             self.hint.configure(text=f"Esc で隠す ・ {HOTKEY_TEXT} で開く ・ 操作中は Esc 2回か「止める」で止まります")
         if self.panel.state() != "withdrawn":
-            self._place(self.H_BUSY if busy else self.H)
+            self._place(self.H)
 
     def on_button(self) -> None:
         if self.runner.busy:
@@ -677,12 +690,16 @@ class App:
             self.submit()
 
     def submit(self) -> None:
-        if self.runner.busy:
-            return
         text = self.entry.get().strip()
         if not text:
             return
         self.entry.delete(0, "end")
+        if self.runner.busy:
+            # 作業中に Claude Code へ送ると固まる（12/20 に確かめた）ので、終わってから続けて送る
+            self.queued.append(text)
+            self._add("me", text)
+            self._add("note", "今の作業が終わったら、続けて伝えます。")
+            return
         self._add("me", text)
         err = self.runner.start(text)
         if err:
@@ -804,7 +821,9 @@ class App:
         elif kind == "step":
             self._flush_think()
             self._add("step", ev[1])
-            self.status.configure(text=ev[1][:40])
+            self.cur_step = ev[1]
+            if getattr(self, "busy_since", None) is None:
+                self.status.configure(text=ev[1][:40])
         elif kind == "think":
             self._flush_think()
             self.pending_think = ev[1]
@@ -832,7 +851,16 @@ class App:
                 self._add("error", f"Claude Code が途中で終わりました（終了コード {code}）")
                 self._set_state("stopped", "うまくいきませんでした")
             else:
+                if self.queued and not self.args.exit_when_done:
+                    text = "（さっきの作業のあいだに追加で頼まれたこと）\n" + "\n".join(self.queued)
+                    self.queued.clear()
+                    err = self.runner.start(text)
+                    if not err:
+                        self._set_state("busy", "追加の指示を伝えました")
+                        return
+                    self._add("error", err)
                 self._set_state("idle", "終わりました")
+            self.queued.clear()
             self.show()
             if self.args.exit_when_done:
                 self.root.after(1500, self.quit)
