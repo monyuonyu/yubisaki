@@ -328,7 +328,10 @@ class Session:
         if not w.bring_to_front(info.hwnd):
             fg = w.foreground()
             if not fg or w.window_pid(fg) != info.pid:
-                raise ToolError("窓を前面に出せませんでした（ほかの窓が前面を握っています）")
+                who = f"「{w.window_text(fg)}」（{os.path.basename(w.process_image(w.window_pid(fg)))}）" if fg else "不明"
+                hint = "Windows の通知が出たままです。閉じてもらってください" if w.class_name(fg) == "Windows.UI.Core.CoreWindow" else "その窓を閉じるか、ご本人に前面を譲ってもらってください"
+                raise ToolError(f"窓を前面に出せませんでした。前面を握っているのは {who}。{hint}。"
+                                "（UIA で押せる部品なら、前面に出さずに click・set_value で操作できます）")
 
     def _check_point(self, info, x, y) -> None:
         hit = w.top_level_of(w.user32.WindowFromPoint(w.wt.POINT(x, y)))

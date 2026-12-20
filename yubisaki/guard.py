@@ -22,7 +22,11 @@ WM_MOUSEMOVE = 0x200
 MOUSE_BUTTON_DOWNS = {0x201, 0x204, 0x207, 0x20B, 0x20A, 0x20E}  # 左・右・中・X ボタン、ホイール
 LLKHF_INJECTED, LLMHF_INJECTED = 0x10, 0x01
 VK_ESCAPE = 0x1B
-MOVE_THRESHOLD = 12  # これ以上動いたら人が動かしたとみなす（手ぶれは無視）
+MOVE_THRESHOLD = 12
+# 割り当ての無い仮想キー。ほかのソフトが「空押し」に使う（2026-12-20、通知が出ているときに
+# 0xB9 が flags=0x10（ソフトが送った）で届き、人の入力と取り違えた）。人が打つキーには出ない。
+UNASSIGNED_VKS = {0x07, 0x0A, 0x0B, 0x0E, 0x0F, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x5E,
+                  *range(0x88, 0x90), *range(0x97, 0xA0), 0xB8, 0xB9, *range(0xC1, 0xDB), 0xE0, 0xE8, 0xFF}  # これ以上動いたら人が動かしたとみなす（手ぶれは無視）
 
 
 class Guard:
@@ -72,7 +76,9 @@ class Guard:
             k = ctypes.cast(lparam, ctypes.POINTER(w.KBDLLHOOKSTRUCT))[0]
             if k.dwExtraInfo == w.MARK:
                 self._last_marked = time.monotonic()
-            elif wparam in (WM_KEYDOWN, WM_SYSKEYDOWN) and not (k.flags & LLKHF_INJECTED and k.dwExtraInfo == w.MARK):
+            elif (k.flags & LLKHF_INJECTED) and k.vkCode in UNASSIGNED_VKS:
+                pass  # ほかのソフトの空押し。人の入力ではない
+            elif wparam in (WM_KEYDOWN, WM_SYSKEYDOWN):
                 now = time.monotonic()
                 if k.vkCode == VK_ESCAPE:
                     if now - self._last_esc < 1.0:
@@ -81,7 +87,8 @@ class Guard:
                         self._interrupted = self._interrupted or "Esc が押されました"
                     self._last_esc = now
                 if self._busy and not self._interrupted:
-                    self._interrupted = "操作の途中で、キーボードが押されました"
+                    self._interrupted = (f"操作の途中で、キーボードが押されました"
+                                         f"（vk=0x{k.vkCode:02X} flags=0x{k.flags:X} extra=0x{k.dwExtraInfo:X}）")
         return w.user32.CallNextHookEx(None, code, wparam, lparam)
 
     def _on_mouse(self, code, wparam, lparam):

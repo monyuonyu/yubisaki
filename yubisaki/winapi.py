@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import os
+import time
 from dataclasses import dataclass
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -153,6 +154,9 @@ user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.SetForegroundWindow.argtypes = [wt.HWND]
 user32.IsIconic.argtypes = [wt.HWND]
 user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+user32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
+user32.BringWindowToTop.argtypes = [wt.HWND]
+user32.SwitchToThisWindow.argtypes = [wt.HWND, wt.BOOL]
 user32.GetWindow.argtypes = [wt.HWND, wt.UINT]
 user32.GetWindow.restype = wt.HWND
 dwmapi.DwmGetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD]
@@ -247,10 +251,27 @@ def bring_to_front(hwnd) -> bool:
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
     if foreground() == hwnd:
         return True
-    # 前面にする許可を得るため、割り当ての無いキー（0x88）を印付きで押して離す。
-    # よく使われる Alt の空押しは、前面のアプリのメニューを開いてしまうので使わない。
+    # 1) 前面にする許可を得るため、割り当ての無いキー（0x88）を印付きで押して離す。
+    #    よく使われる Alt の空押しは、前面のアプリのメニューを開いてしまうので使わない。
     send_keys([(0x88, False), (0x88, True)])
-    user32.SetForegroundWindow(hwnd)
+    if user32.SetForegroundWindow(hwnd) and foreground() == hwnd:
+        return True
+    # 2) 前面の窓の糸に入力をつないでから前に出す（通知が前面を握っていたとき、1 だけでは出せなかった）
+    fg = foreground()
+    me = kernel32.GetCurrentThreadId()
+    other = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    attached = bool(other and other != me and user32.AttachThreadInput(me, other, True))
+    try:
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(me, other, False)
+    if foreground() == hwnd:
+        return True
+    # 3) 最後の手
+    user32.SwitchToThisWindow(hwnd, True)
+    time.sleep(0.05)
     return foreground() == hwnd
 
 
