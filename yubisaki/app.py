@@ -1,0 +1,749 @@
+"""yubisaki の常駐アプリ: 右下の通知領域にいて、日本語で頼むと Claude Code が画面を操作する。
+
+起動: pythonw -X utf8 -I <app>\\yubisaki\\app.py
+- Ctrl+Alt+Space かアイコンのクリックで小窓が出る。頼みごとを書いて Enter。
+- 裏で、手を加えていない Claude Code（claude -p）を、道具は yubisaki だけに絞って動かす。
+  ログインは本人の Claude Code のもの（2026-12-20 作者の判断。docs/00-design.md の 12 節）。
+- 操作の場所は青い仮想カーソルで見せる（yubisaki 本体が beacon で知らせてくる）。
+- 止める: 小窓の「止める」、Esc を2回、マウスやキーボードに触れる、アイコンの右クリック→止める。
+
+試験用: --ask "頼みごと" で起動直後に頼み、--exit-when-done で終わったら閉じる。
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import datetime
+import json
+import os
+import queue
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+if __name__ == "__main__":
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from yubisaki import beacon, png  # noqa: E402
+from yubisaki import winapi as w  # noqa: E402
+
+HOME = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "yubisaki")
+WORK = os.path.join(HOME, "work")
+LOGDIR = os.path.join(HOME, "log")
+ICONDIR = os.path.join(HOME, "icons")
+PKG = os.path.dirname(os.path.abspath(__file__))
+HOTKEY_TEXT = "Ctrl+Alt+Space"
+
+SYSTEM_PROMPT = (
+    "必ず日本語で考え、日本語で書いてください（途中のひとことも）。"
+    "あなたは Windows の画面を操作する助手です。使える道具は yubisaki だけです。"
+    "頼まれたことを画面の上で行い、終わったら結果を日本語で1〜3文で伝えてください。答えは小さな窓に出るので、Markdown の記号（** や # や表）は使わないでください。"
+    "act は live=true で進めてかまいません（安全の判定と確認の窓は本番でも働きます）。"
+    "頼まれていない窓や、関係のないタブ・ファイルには触れないでください。"
+    "わからないことや、やってよいか迷うことは、操作せずに聞き返してください。"
+)
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+LRESULT = ctypes.c_ssize_t
+WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+user32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.DefWindowProcW.restype = LRESULT
+user32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+user32.CreateWindowExW.restype = wt.HWND
+user32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
+user32.LoadImageW.restype = wt.HANDLE
+user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.TrackPopupMenu.argtypes = [wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.LPVOID]
+user32.AppendMenuW.argtypes = [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR]
+user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
+user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+user32.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
+user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+kernel32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
+kernel32.CreateMutexW.restype = wt.HANDLE
+
+WM_APP = 0x8000
+WM_TRAY = WM_APP + 1
+WM_SETSTATE = WM_APP + 2
+WM_QUITTRAY = WM_APP + 3
+WM_HOTKEY = 0x0312
+WM_DESTROY = 0x0002
+WM_LBUTTONUP = 0x0202
+WM_RBUTTONUP = 0x0205
+NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
+NIF_MESSAGE, NIF_ICON, NIF_TIP = 1, 2, 4
+
+STATES = {"idle": ("#5b6b7f", "待機中"), "busy": ("#2f6feb", "操作中"), "stopped": ("#d14343", "止めました")}
+STATE_LIST = list(STATES)
+
+
+class WNDCLASSW(ctypes.Structure):
+    _fields_ = [("style", wt.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int), ("hInstance", wt.HINSTANCE), ("hIcon", wt.HICON),
+                ("hCursor", wt.HANDLE), ("hbrBackground", wt.HBRUSH), ("lpszMenuName", wt.LPCWSTR),
+                ("lpszClassName", wt.LPCWSTR)]
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort), ("d", ctypes.c_ubyte * 8)]
+
+
+class NOTIFYICONDATAW(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("hWnd", wt.HWND), ("uID", wt.UINT), ("uFlags", wt.UINT),
+                ("uCallbackMessage", wt.UINT), ("hIcon", wt.HICON), ("szTip", wt.WCHAR * 128),
+                ("dwState", wt.DWORD), ("dwStateMask", wt.DWORD), ("szInfo", wt.WCHAR * 256),
+                ("uVersion", wt.UINT), ("szInfoTitle", wt.WCHAR * 64), ("dwInfoFlags", wt.DWORD),
+                ("guidItem", GUID), ("hBalloonIcon", wt.HICON)]
+
+
+def log(*a) -> None:
+    os.makedirs(LOGDIR, exist_ok=True)
+    with open(os.path.join(LOGDIR, f"app-{datetime.date.today():%Y-%m-%d}.txt"), "a", encoding="utf-8") as f:
+        print(datetime.datetime.now().strftime("%H:%M:%S"), *a, file=f)
+
+
+# ---------------------------------------------------------------- アイコン
+
+def _hex(c: str) -> tuple[int, int, int]:
+    return int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)
+
+
+def make_icon(color: str, size: int = 64) -> bytes:
+    """丸の中に白い指先の点。4倍で描いて縮め、縁をなめらかにする。"""
+    ss = 4
+    r, g, b = _hex(color)
+    big = size * ss
+    cx = cy = big / 2
+    rad = big * 0.46
+    dot_x, dot_y, dot_r = big * 0.5, big * 0.5, big * 0.17
+    out = bytearray()
+    for y in range(size):
+        for x in range(size):
+            cov = dot = 0
+            for sy in range(ss):
+                for sx in range(ss):
+                    px, py = x * ss + sx + 0.5, y * ss + sy + 0.5
+                    if (px - cx) ** 2 + (py - cy) ** 2 <= rad * rad:
+                        cov += 1
+                        if (px - dot_x) ** 2 + (py - dot_y) ** 2 <= dot_r * dot_r:
+                            dot += 1
+            n = ss * ss
+            if cov == 0:
+                out += b"\0\0\0\0"
+                continue
+            t = dot / cov
+            out += bytes((round(r + (255 - r) * t), round(g + (255 - g) * t), round(b + (255 - b) * t),
+                          round(255 * cov / n)))
+    return png.ico_from_png(png.encode_rgba(size, size, bytes(out)), size)
+
+
+def icon_paths() -> dict[str, str]:
+    os.makedirs(ICONDIR, exist_ok=True)
+    paths = {}
+    for name, (color, _) in STATES.items():
+        p = os.path.join(ICONDIR, f"{name}.ico")
+        if not os.path.exists(p):
+            with open(p, "wb") as f:
+                f.write(make_icon(color))
+        paths[name] = p
+    return paths
+
+
+# ---------------------------------------------------------------- 通知領域とショートカットキー
+
+class Tray(threading.Thread):
+    """通知領域のアイコンと、全体のショートカットキー。起きたことは q に入れる。"""
+
+    MENU = [(1, "開く"), (2, "止める"), (3, "新しい会話"), (4, "記録のフォルダを開く"), (0, None), (9, "終了")]
+
+    def __init__(self, q: queue.Queue):
+        super().__init__(daemon=True)
+        self.q = q
+        self.hwnd = None
+        self.icons = {}
+        self.ready = threading.Event()
+        self.hotkey_ok = False
+
+    def set_state(self, state: str) -> None:
+        if self.hwnd:
+            user32.PostMessageW(self.hwnd, WM_SETSTATE, STATE_LIST.index(state), 0)
+
+    def quit(self) -> None:
+        if self.hwnd:
+            user32.PostMessageW(self.hwnd, WM_QUITTRAY, 0, 0)
+
+    def _nid(self, state: str) -> NOTIFYICONDATAW:
+        nid = NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = self.hwnd
+        nid.uID = 1
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+        nid.uCallbackMessage = WM_TRAY
+        nid.hIcon = self.icons[state]
+        nid.szTip = f"yubisaki（{STATES[state][1]}）― {HOTKEY_TEXT} で開く"
+        return nid
+
+    def _menu(self) -> None:
+        m = user32.CreatePopupMenu()
+        for i, text in self.MENU:
+            if text is None:
+                user32.AppendMenuW(m, 0x800, 0, None)  # MF_SEPARATOR
+            else:
+                user32.AppendMenuW(m, 0, i, text)
+        pt = wt.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        user32.SetForegroundWindow(self.hwnd)  # これが無いと、外をクリックしてもメニューが閉じない
+        cmd = user32.TrackPopupMenu(m, 0x0100 | 0x0080, pt.x, pt.y, 0, self.hwnd, None)  # RETURNCMD|NONOTIFY
+        user32.DestroyMenu(m)
+        if cmd:
+            self.q.put(("menu", cmd))
+
+    def _proc(self, hwnd, msg, wp, lp):
+        if msg == WM_TRAY:
+            ev = lp & 0xFFFF
+            if ev == WM_LBUTTONUP:
+                self.q.put(("toggle",))
+            elif ev == WM_RBUTTONUP:
+                self._menu()
+            return 0
+        if msg == WM_HOTKEY:
+            self.q.put(("toggle",))
+            return 0
+        if msg == WM_SETSTATE:
+            shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(self._nid(STATE_LIST[wp])))
+            return 0
+        if msg == WM_QUITTRAY:
+            shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid("idle")))
+            user32.UnregisterHotKey(hwnd, 1)
+            user32.DestroyWindow(hwnd)
+            return 0
+        if msg == WM_DESTROY:
+            user32.PostQuitMessage(0)
+            return 0
+        return user32.DefWindowProcW(hwnd, msg, wp, lp)
+
+    def run(self) -> None:
+        self._wndproc = WNDPROC(self._proc)  # 参照を持っておく（GC で消えると落ちる）
+        hinst = kernel32.GetModuleHandleW(None)
+        wc = WNDCLASSW()
+        wc.lpfnWndProc = self._wndproc
+        wc.hInstance = hinst
+        wc.lpszClassName = "yubisaki-tray"
+        user32.RegisterClassW(ctypes.byref(wc))
+        self.hwnd = user32.CreateWindowExW(0x80, "yubisaki-tray", "yubisaki-tray", 0x80000000, 0, 0, 0, 0,
+                                           None, None, hinst, None)
+        for name, p in icon_paths().items():
+            self.icons[name] = user32.LoadImageW(None, p, 1, 0, 0, 0x10 | 0x40)  # ICON, LOADFROMFILE|DEFAULTSIZE
+        shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self._nid("idle")))
+        # Ctrl+Alt+Space（MOD_ALT=1, MOD_CONTROL=2, MOD_NOREPEAT=0x4000）
+        self.hotkey_ok = bool(user32.RegisterHotKey(self.hwnd, 1, 0x1 | 0x2 | 0x4000, 0x20))
+        if not self.hotkey_ok:
+            log("ショートカットキーを登録できませんでした（ほかのアプリが使っている）")
+        self.ready.set()
+        msg = wt.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+
+# ---------------------------------------------------------------- 仮想カーソルの知らせを受ける
+
+class BeaconListener(threading.Thread):
+    def __init__(self, q: queue.Queue):
+        super().__init__(daemon=True)
+        self.q = q
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", beacon.PORT))
+
+    def run(self) -> None:
+        while True:
+            try:
+                data, _ = self.sock.recvfrom(4096)
+                self.q.put(("cursor", json.loads(data.decode("utf-8"))))
+            except (OSError, ValueError):
+                time.sleep(0.1)
+
+
+# ---------------------------------------------------------------- Claude Code を動かす
+
+def find_claude() -> str | None:
+    p = shutil.which("claude")
+    if p:
+        return p
+    p = os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe")
+    return p if os.path.exists(p) else None
+
+
+def mcp_config() -> str:
+    """yubisaki だけを載せた MCP の設定（本人のほかの MCP は読ませない）。"""
+    py = os.path.join(os.path.dirname(sys.executable), "python.exe")
+    if not os.path.exists(py):
+        py = sys.executable
+    cfg = {"mcpServers": {"yubisaki": {"command": py, "args": ["-X", "utf8", "-I", os.path.join(PKG, "__main__.py")]}}}
+    os.makedirs(WORK, exist_ok=True)
+    p = os.path.join(HOME, "mcp.json")
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    return p
+
+
+def describe_tool(name: str, inp: dict) -> str:
+    name = name.rsplit("__", 1)[-1]
+    if name == "windows":
+        return "画面の窓を確かめています"
+    if name == "observe":
+        if inp.get("image") and not inp.get("tree", True):
+            return "画面を見ています"
+        return f"「{inp['find']}」を探しています" if inp.get("find") else "窓の中を読んでいます"
+    if name == "act":
+        note = inp.get("note") or ""
+        steps = inp.get("steps") or []
+        notes = [s.get("note") for s in steps if s.get("note")]
+        text = note or "、".join(notes[:3]) or f"{len(steps)} 手の操作"
+        return ("操作: " if inp.get("live") else "試し: ") + text
+    if name == "open_app":
+        return f"{inp.get('name', '')}を開いています"
+    if name == "close_app":
+        return "窓を閉じています"
+    if name in ("stop", "resume", "status"):
+        return {"stop": "止めています", "resume": "再開しています", "status": "様子を確かめています"}[name]
+    return name
+
+
+class Runner:
+    """claude -p を1回走らせ、流れてくる出来事を q に入れる。"""
+
+    def __init__(self, q: queue.Queue):
+        self.q = q
+        self.proc: subprocess.Popen | None = None
+        self.session_id: str | None = None
+        self.stopping = False
+
+    @property
+    def busy(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self, text: str) -> str | None:
+        claude = find_claude()
+        if not claude:
+            return "Claude Code が見つかりません。インストールして、ログインしてください。"
+        args = [claude, "-p", "--model", "opus", "--output-format", "stream-json", "--verbose",
+                "--tools", "", "--mcp-config", mcp_config(), "--strict-mcp-config",
+                "--allowedTools", "mcp__yubisaki__*", "--append-system-prompt", SYSTEM_PROMPT]
+        if self.session_id:
+            args += ["--resume", self.session_id]
+        args += ["--", text]
+        # 前面にいるこのアプリから、孫の yubisaki に前面を取る許しを渡す
+        user32.AllowSetForegroundWindow(-1)
+        self.stopping = False
+        self.proc = subprocess.Popen(args, cwd=WORK, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+                                     creationflags=0x08000000 | 0x00000200)  # NO_WINDOW | NEW_PROCESS_GROUP
+        log("start", self.proc.pid, "resume" if "--resume" in args else "new", text[:80])
+        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+        return None
+
+    def _read(self, proc: subprocess.Popen) -> None:
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                if "Warning" not in line:
+                    self.q.put(("note", line[:200]))
+                continue
+            t = ev.get("type")
+            if t == "system" and ev.get("subtype") == "init":
+                self.session_id = ev.get("session_id") or self.session_id
+                bad = [s["name"] for s in ev.get("mcp_servers", []) if s.get("status") != "connected"]
+                if bad:
+                    self.q.put(("error", "yubisaki につながりませんでした: " + ", ".join(bad)))
+            elif t == "assistant":
+                for c in (ev.get("message") or {}).get("content") or []:
+                    if c.get("type") == "tool_use":
+                        self.q.put(("step", describe_tool(c.get("name", ""), c.get("input") or {})))
+                    elif c.get("type") == "text" and c.get("text", "").strip():
+                        self.q.put(("think", c["text"].strip()))
+            elif t == "result":
+                self.session_id = ev.get("session_id") or self.session_id
+                self.q.put(("result", ev.get("result") or "", bool(ev.get("is_error")),
+                            ev.get("duration_ms", 0), ev.get("num_turns", 0)))
+        code = proc.wait()
+        log("end", proc.pid, code)
+        self.q.put(("end", code, self.stopping))
+
+    def stop(self) -> None:
+        if self.busy:
+            self.stopping = True
+            # 孫の yubisaki ごと止める（自分が起動した木だけ）
+            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True,
+                           creationflags=0x08000000)
+            log("stop", self.proc.pid)
+
+
+# ---------------------------------------------------------------- 画面（tkinter）
+
+class App:
+    W, H = 460, 440      # 論理 px（倍率をかけて使う）
+    H_BUSY = 118
+
+    def __init__(self, args):
+        import tkinter as tk
+        self.tk = tk
+        self.args = args
+        self.q: queue.Queue = queue.Queue()
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.scale = user32.GetDpiForSystem() / 96  # DPI に対応して起動しているので物理 px で描く
+        self.tray = Tray(self.q)
+        self.tray.start()
+        self.tray.ready.wait(5)
+        self.listener = BeaconListener(self.q)
+        self.listener.start()
+        self.runner = Runner(self.q)
+        self.state = "idle"
+        self.transcript: list[str] = []
+        self.pending_think: str | None = None
+        self._build_panel()
+        self._build_cursor()
+        self.cursor_pos = None
+        self.cursor_hide_job = None
+        self.root.after(30, self._poll)
+        if not self.tray.hotkey_ok:
+            self._add("note", f"{HOTKEY_TEXT} はほかのアプリが使っていました。右下のアイコンから開いてください。")
+        if args.ask:
+            self.root.after(800, lambda: (self.show(), self.entry.insert(0, args.ask), self.submit()))
+
+    def px(self, v: float) -> int:
+        return round(v * self.scale)
+
+    # ---- 小窓
+    def _build_panel(self) -> None:
+        tk = self.tk
+        f_ui = ("Yu Gothic UI", 10)
+        p = tk.Toplevel(self.root)
+        p.withdraw()
+        p.title("yubisaki")
+        p.overrideredirect(True)
+        p.attributes("-topmost", True)
+        p.configure(bg="#c9ced6")
+        inner = tk.Frame(p, bg="white")
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        head = tk.Frame(inner, bg="white")
+        head.pack(fill="x", padx=12, pady=(10, 4))
+        self.dot = tk.Canvas(head, width=self.px(12), height=self.px(12), bg="white", highlightthickness=0)
+        self.dot.pack(side="left")
+        tk.Label(head, text="yubisaki", font=("Yu Gothic UI", 11, "bold"), bg="white", fg="#1f2329").pack(
+            side="left", padx=(6, 8))
+        self.status = tk.Label(head, text="", font=f_ui, bg="white", fg="#5b6b7f", anchor="w")
+        self.status.pack(side="left", fill="x", expand=True)
+        tk.Button(head, text="×", font=f_ui, relief="flat", bg="white", bd=0, command=self.hide,
+                  activebackground="#eef1f5").pack(side="right")
+        tk.Button(head, text="新しい会話", font=f_ui, relief="flat", bg="white", fg="#2f6feb", bd=0,
+                  activebackground="#eef1f5", command=self.new_chat).pack(side="right", padx=6)
+        self.body = tk.Frame(inner, bg="white")
+        self.text = tk.Text(self.body, font=f_ui, wrap="char", bd=0, bg="#f7f8fa", fg="#1f2329",
+                            padx=10, pady=8, height=14, state="disabled", cursor="arrow")
+        self.text.pack(fill="both", expand=True)
+        self.text.tag_configure("me", font=("Yu Gothic UI", 10, "bold"), foreground="#1f2329", spacing1=8)
+        self.text.tag_configure("step", foreground="#6b7480", lmargin1=12, lmargin2=12)
+        self.text.tag_configure("think", foreground="#3d4450", lmargin1=12, lmargin2=12)
+        self.text.tag_configure("answer", foreground="#1f2329", spacing1=4, spacing3=4)
+        self.text.tag_configure("error", foreground="#c0392b")
+        self.text.tag_configure("note", foreground="#8a6d00")
+        self.body.pack(fill="both", expand=True, padx=12)
+        foot = tk.Frame(inner, bg="white")
+        foot.pack(fill="x", padx=12, pady=10)
+        self.entry = tk.Entry(foot, font=("Yu Gothic UI", 11), relief="solid", bd=1)
+        self.entry.pack(side="left", fill="x", expand=True, ipady=self.px(4))
+        self.entry.bind("<Return>", lambda e: self.submit())
+        self.btn = tk.Button(foot, text="頼む", font=f_ui, width=7, relief="flat", bg="#2f6feb", fg="white",
+                             activebackground="#2559c4", activeforeground="white", command=self.on_button)
+        self.btn.pack(side="right", padx=(8, 0), ipady=self.px(2))
+        self.hint = tk.Label(inner, text=f"Esc で隠す ・ {HOTKEY_TEXT} で開く ・ 操作中は Esc 2回か「止める」で止まります",
+                             font=("Yu Gothic UI", 8), bg="white", fg="#8a929c")
+        self.hint.pack(fill="x", padx=12, pady=(0, 8))
+        p.bind("<Escape>", lambda e: None if self.runner.busy else self.hide())
+        self.panel = p
+        self._add("note", "やってほしいことを日本語で書いて Enter を押してください。\n例: メモ帳に今日やることを3つ書いて")
+        self._set_state("idle")
+
+    def _place(self, height: int) -> None:
+        r = wt.RECT()
+        user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)  # SPI_GETWORKAREA（物理 px）
+        wd, ht = self.px(self.W), self.px(height)
+        self.panel.geometry(f"{wd}x{ht}+{r.right - wd - self.px(12)}+{r.bottom - ht - self.px(12)}")
+
+    def _panel_hwnd(self) -> int:
+        return int(self.panel.wm_frame(), 16)
+
+    def show(self) -> None:
+        self._place(self.H_BUSY if self.runner.busy else self.H)
+        self.panel.deiconify()
+        self.panel.lift()
+        self.panel.update_idletasks()
+        hwnd = self._panel_hwnd()
+        user32.SetForegroundWindow(hwnd) or w.bring_to_front(hwnd)
+        self.panel.focus_force()
+        if not self.runner.busy:
+            self.entry.focus_set()
+
+    def hide(self) -> None:
+        self.panel.withdraw()
+
+    def toggle(self) -> None:
+        if self.panel.state() == "withdrawn":
+            self.show()
+        elif self.runner.busy:
+            self.show()
+        else:
+            self.hide()
+
+    def _add(self, kind: str, s: str) -> None:
+        self.transcript.append(f"[{kind}] {s}")
+        self.text.configure(state="normal")
+        prefix = {"me": "あなた: ", "step": "・", "error": "⚠ "}.get(kind, "")
+        self.text.insert("end", prefix + s + "\n", kind)
+        self.text.configure(state="disabled")
+        self.text.see("end")
+
+    def _flush_think(self) -> None:
+        if self.pending_think:
+            self._add("think", self.pending_think.replace("**", ""))
+            self.pending_think = None
+
+    def _set_state(self, state: str, msg: str = "") -> None:
+        self.state = state
+        color, label = STATES[state]
+        self.dot.delete("all")
+        self.dot.create_oval(1, 1, self.px(11), self.px(11), fill=color, outline=color)
+        self.status.configure(text=msg or label)
+        self.tray.set_state(state)
+        busy = state == "busy"
+        self.btn.configure(text="止める" if busy else "頼む", bg="#d14343" if busy else "#2f6feb",
+                           activebackground="#b33636" if busy else "#2559c4")
+        self.entry.configure(state="disabled" if busy else "normal")
+        if busy:
+            self.body.pack_forget()
+            self.hint.configure(text="Esc を2回か「止める」で止まります。マウスやキーボードに触れても止まります")
+        else:
+            self.body.pack(fill="both", expand=True, padx=12, before=self.entry.master)
+            self.hint.configure(text=f"Esc で隠す ・ {HOTKEY_TEXT} で開く ・ 操作中は Esc 2回か「止める」で止まります")
+        if self.panel.state() != "withdrawn":
+            self._place(self.H_BUSY if busy else self.H)
+
+    def on_button(self) -> None:
+        if self.runner.busy:
+            self.stop()
+        else:
+            self.submit()
+
+    def submit(self) -> None:
+        if self.runner.busy:
+            return
+        text = self.entry.get().strip()
+        if not text:
+            return
+        self.entry.delete(0, "end")
+        self._add("me", text)
+        err = self.runner.start(text)
+        if err:
+            self._add("error", err)
+            return
+        self._set_state("busy", "考えています…")
+
+    def stop(self) -> None:
+        self.runner.stop()
+
+    def new_chat(self) -> None:
+        if self.runner.busy:
+            return
+        self.runner.session_id = None
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.configure(state="disabled")
+        self._add("note", "新しい会話です。")
+
+    # ---- 仮想カーソル
+    def _build_cursor(self) -> None:
+        tk = self.tk
+        key = "#ff00fe"
+        c = tk.Toplevel(self.root)
+        c.withdraw()
+        c.overrideredirect(True)
+        c.attributes("-topmost", True)
+        c.configure(bg=key)
+        c.attributes("-transparentcolor", key)
+        self.cv = tk.Canvas(c, bg=key, highlightthickness=0, width=self.px(360), height=self.px(44))
+        self.cv.pack()
+        s = self.scale
+        arrow = [(0, 0), (0, 22), (6, 16.5), (10, 25.5), (13.5, 24), (9.5, 15), (17, 15)]
+        self.cv.create_polygon([(x * s + 2, y * s + 2) for x, y in arrow], fill="#2f6feb", outline="white",
+                               width=max(1, round(1.6 * s)))
+        self.cv_label_bg = self.cv.create_rectangle(0, 0, 0, 0, fill="#2f6feb", outline="#2f6feb")
+        self.cv_label = self.cv.create_text(self.px(26), self.px(28), text="", anchor="w", fill="white",
+                                            font=("Yu Gothic UI", 9, "bold"))
+        c.update_idletasks()
+        hwnd = int(c.wm_frame(), 16)
+        ex = user32.GetWindowLongPtrW(hwnd, -20)
+        # 重ねる・クリックを素通し・ツール窓（一覧に出さない）・前面を取らない
+        user32.SetWindowLongPtrW(hwnd, -20, ex | 0x80000 | 0x20 | 0x80 | 0x08000000)
+        self.cursor = c
+
+    def _cursor_label(self, label: str) -> None:
+        self.cv.itemconfigure(self.cv_label, text=label)
+        if label:
+            x1, y1, x2, y2 = self.cv.bbox(self.cv_label)
+            self.cv.coords(self.cv_label_bg, x1 - self.px(6), y1 - self.px(3), x2 + self.px(6), y2 + self.px(3))
+        else:
+            self.cv.coords(self.cv_label_bg, 0, 0, 0, 0)
+
+    def _cursor_event(self, d: dict) -> None:
+        if self.cursor_hide_job:
+            self.root.after_cancel(self.cursor_hide_job)
+            self.cursor_hide_job = None
+        kind = d.get("kind")
+        if kind == "done":
+            self.cursor_hide_job = self.root.after(1200, self.cursor.withdraw)
+            return
+        self._cursor_label(d.get("label", ""))
+        if kind == "move" and d.get("x") is not None:
+            target = (int(d["x"]), int(d["y"]))
+            start = self.cursor_pos
+            if start is None or self.cursor.state() == "withdrawn":
+                pt = wt.POINT()
+                user32.GetCursorPos(ctypes.byref(pt))  # 本物のマウスの位置から出発する
+                start = (pt.x, pt.y)
+            self._animate(start, target, 0)
+        if self.cursor.state() == "withdrawn" and self.cursor_pos:
+            self.cursor.deiconify()
+
+    def _animate(self, start, target, i, n=14) -> None:
+        t = i / n
+        e = 1 - (1 - t) ** 3  # はじめ速く、着く前にゆっくり
+        x = round(start[0] + (target[0] - start[0]) * e)
+        y = round(start[1] + (target[1] - start[1]) * e)
+        self.cursor.geometry(f"+{x - 2}+{y - 2}")
+        if self.cursor.state() == "withdrawn":
+            self.cursor.deiconify()
+        self.cursor_pos = (x, y)
+        if i < n:
+            self.root.after(16, self._animate, start, target, i + 1, n)
+
+    # ---- 出来事
+    def _poll(self) -> None:
+        try:
+            while True:
+                ev = self.q.get_nowait()
+                self._handle(ev)
+        except queue.Empty:
+            pass
+        self.root.after(30, self._poll)
+
+    def _handle(self, ev: tuple) -> None:
+        kind = ev[0]
+        if kind == "toggle":
+            self.toggle()
+        elif kind == "menu":
+            cmd = ev[1]
+            if cmd == 1:
+                self.show()
+            elif cmd == 2:
+                self.stop()
+            elif cmd == 3:
+                self.new_chat()
+                self.show()
+            elif cmd == 4:
+                os.startfile(LOGDIR)
+            elif cmd == 9:
+                self.quit()
+        elif kind == "cursor":
+            self._cursor_event(ev[1])
+        elif kind == "step":
+            self._flush_think()
+            self._add("step", ev[1])
+            self.status.configure(text=ev[1][:40])
+        elif kind == "think":
+            self._flush_think()
+            self.pending_think = ev[1]
+        elif kind == "note":
+            self._add("note", ev[1])
+        elif kind == "error":
+            self._add("error", ev[1])
+        elif kind == "result":
+            text, is_err, ms, turns = ev[1], ev[2], ev[3], ev[4]
+            text = text.replace("**", "")
+            if self.pending_think and self.pending_think.replace("**", "") != text:
+                self._flush_think()
+            self.pending_think = None
+            if text:
+                self._add("error" if is_err else "answer", text)
+            log("result", f"{ms / 1000:.0f}秒", f"{turns}回", text[:200].replace("\n", " "))
+        elif kind == "end":
+            code, stopped = ev[1], ev[2]
+            self._cursor_event({"kind": "done"})
+            self._flush_think()
+            if stopped:
+                self._add("error", "止めました。")
+                self._set_state("stopped", "止めました")
+            elif code != 0:
+                self._add("error", f"Claude Code が途中で終わりました（終了コード {code}）")
+                self._set_state("stopped", "うまくいきませんでした")
+            else:
+                self._set_state("idle", "終わりました")
+            self.show()
+            if self.args.exit_when_done:
+                self.root.after(1500, self.quit)
+
+    def quit(self) -> None:
+        self.runner.stop()
+        self.tray.quit()
+        if self.args.transcript:
+            with open(self.args.transcript, "w", encoding="utf-8") as f:
+                f.write("\n".join(self.transcript) + "\n")
+        try:
+            os.remove(beacon.STATE)
+        except OSError:
+            pass
+        self.root.after(200, self.root.destroy)
+
+    def run(self) -> None:
+        self.root.mainloop()
+
+
+def main() -> None:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ask", default="")
+    ap.add_argument("--exit-when-done", action="store_true")
+    ap.add_argument("--transcript", default="")
+    args = ap.parse_args()
+    w.set_dpi_aware()
+    mutex = kernel32.CreateMutexW(None, False, "Local\\yubisaki-app")  # noqa: F841（終わるまで持つ）
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: もう動いている
+        return
+    os.makedirs(HOME, exist_ok=True)
+    with open(beacon.STATE, "w", encoding="utf-8") as f:
+        json.dump({"pid": os.getpid(), "start": w.process_start_time(os.getpid()), "port": beacon.PORT}, f)
+    log("起動", os.getpid())
+    try:
+        App(args).run()
+    except Exception:
+        import traceback
+        log("落ちました", traceback.format_exc())
+        raise
+    finally:
+        log("終了")
+
+
+if __name__ == "__main__":
+    main()

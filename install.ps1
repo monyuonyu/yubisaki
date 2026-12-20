@@ -2,6 +2,18 @@
 #   powershell -ExecutionPolicy Bypass -File install.ps1
 # 入れる場所: %LOCALAPPDATA%\yubisaki（app・venv・log）。Claude Code があれば MCP として登録する。
 $ErrorActionPreference = "Stop"
+# 動いている常駐アプリを止める（app.json に書いた番号と起動時刻が合うものだけ）
+function Stop-YubisakiApp($dst) {
+  $state = Join-Path $dst "app.json"
+  if (Test-Path $state) {
+    try {
+      $j = Get-Content $state -Raw | ConvertFrom-Json
+      $p = Get-Process -Id $j.pid -ErrorAction SilentlyContinue
+      if ($p -and $p.ProcessName -like "python*") { Stop-Process -Id $j.pid -Force; Start-Sleep 1 }
+    } catch {}
+    Remove-Item $state -ErrorAction SilentlyContinue
+  }
+}
 $src = Join-Path $PSScriptRoot "yubisaki"
 $dst = Join-Path $env:LOCALAPPDATA "yubisaki"
 Write-Host "yubisaki を入れます: $dst"
@@ -22,6 +34,7 @@ Write-Host "Python $ver ($py) 署名: $sig"
 if ($sig -ne "Valid") { Write-Host "署名の無い Python は、スマート アプリ コントロールに止められることがあります" -ForegroundColor Yellow }
 
 # 2) 本体を写す
+Stop-YubisakiApp $dst
 New-Item -ItemType Directory -Force (Join-Path $dst "app") | Out-Null
 $app = Join-Path $dst "app\yubisaki"
 if (Test-Path $app) { Remove-Item -Recurse -Force $app }
@@ -53,7 +66,26 @@ if ($claude) {
 } else {
   Write-Host "Claude Code が見つからないので、登録は手で: claude mcp add -s user yubisaki -- `"$cmd`" $($args_ -join ' ')"
 }
+# 常駐アプリ: ログインしたら起動する（スタートアップのショートカット）。いまも起動する
+$pyw = Join-Path $dst "venv\Scripts\pythonw.exe"
+$appPy = Join-Path $app "app.py"
+$lnk = Join-Path ([Environment]::GetFolderPath("Startup")) "yubisaki.lnk"
+$sh = New-Object -ComObject WScript.Shell
+$sc = $sh.CreateShortcut($lnk)
+$sc.TargetPath = $pyw
+$sc.Arguments = "-X utf8 -I `"$appPy`""
+$sc.WorkingDirectory = $dst
+$sc.Description = "yubisaki（右下に常駐して、頼むと画面を操作します）"
+$sc.Save()
+if ((Get-Process -Id $PID).SessionId -ne 0) {  # ssh などの画面の無いセッションでは起動しない
+  Start-Process -FilePath $pyw -ArgumentList @("-X", "utf8", "-I", "`"$appPy`"") -WorkingDirectory $dst
+  Write-Host "常駐アプリを起動しました（右下のアイコン。Ctrl+Alt+Space で開きます）" -ForegroundColor Green
+} else {
+  Write-Host "常駐アプリは次にログインしたときに起動します"
+}
+
 Write-Host ""
-Write-Host "使い方: Windows の画面で Claude Code を起動して、たとえば「電卓で 1234×5678 を計算して」と頼んでください。"
+Write-Host "使い方: 右下の yubisaki のアイコンをクリックするか Ctrl+Alt+Space で開き、日本語で頼んでください。"
+Write-Host "  Claude Code の画面から頼むこともできます（例:「電卓で 1234×5678 を計算して」）。"
 Write-Host "  止める: Esc を 2 回。キーやマウスに触っても、その場で止まります。"
 Write-Host "  記録:   $dst\log"

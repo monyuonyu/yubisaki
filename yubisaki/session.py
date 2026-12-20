@@ -9,7 +9,7 @@ import os
 import time
 from dataclasses import dataclass
 
-from . import confirm, png, safety, uia
+from . import beacon, confirm, png, safety, uia
 from . import winapi as w
 from .guard import Guard
 
@@ -273,6 +273,7 @@ class Session:
                         report.append(f"{head} → 手数の上限で止めました")
                         break
                     self.budget += BUDGET
+                self._show(info, step, node)
                 try:
                     how = self._run_step(info, step, node)
                 except (ToolError, uia.UiaError, w.InputBlocked) as e:
@@ -374,6 +375,21 @@ class Session:
             "key": f"キー {step.get('key', '')} を押す", "drag": f"{what}からドラッグする",
             "scroll": f"{what}をスクロールする",
         }.get(op, f"{op} {what}")
+
+    def _show(self, info, step, node) -> None:
+        """常駐アプリの仮想カーソルを、これから操作する場所へ動かす（アプリが無ければ何もしない）。"""
+        op = step.get("op", "")
+        if op == "wait":
+            return
+        label = self._human(step, node)
+        try:
+            pt = self._point(info, step, node) if (node is not None or "x" in step) else None
+        except ToolError:
+            pt = None
+        if pt:
+            beacon.point(pt[0], pt[1], label)
+        else:
+            beacon.say(label)
 
     def _point(self, info, step, node) -> tuple[int, int]:
         if node is not None:

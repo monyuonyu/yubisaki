@@ -17,7 +17,7 @@ TERMINAL_CLASSES = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "Pseu
                     "PuTTY", "VirtualConsoleClass"}
 # 自分自身や Claude の窓も触らない（自分で自分の許可を押せてしまうため）
 SELF_EXES = {"claude.exe"}
-SELF_TITLES = ("yubisaki の確認",)
+SELF_TITLES = ("yubisaki",)  # 確認の窓（yubisaki の確認）と常駐アプリの小窓（yubisaki）
 
 # 必ず止める: 文字として打つと危ないもの（Anil-matcha 版 WINDOWS_DENY_TEXT を下敷きに広げた）
 DENY_TEXT = [
