@@ -54,7 +54,10 @@ TOOLS = [
          "window": {"type": "string", "description": "windows の id（w1 など）か、題名の一部"},
          "image": {"type": "boolean", "description": "画像も返す（既定 false。文字で足りないときだけ）"},
          "tree": {"type": "boolean", "description": "部品の木を返す（既定 true）"},
-         "max_edge": {"type": "integer", "description": "画像の長い辺の最大 px（既定 1280）"}},
+         "max_edge": {"type": "integer", "description": "画像の長い辺の最大 px（既定 1280）"},
+         "find": {"type": "string", "description": "名前か値にこの文字を含む部品だけ（大きいページで）"},
+         "under": {"type": "integer", "description": "この番号の部品の下だけ"},
+         "interactive": {"type": "boolean", "description": "操作できる部品だけ"}},
          "required": ["window"]}},
     {"name": "act", "description": "窓に対して最大 12 手をまとめて実行する。live=false（既定）は試しで、動かさずに計画と確認の要否を返す。",
      "inputSchema": {"type": "object", "properties": {
@@ -90,7 +93,8 @@ class Server:
                 return _text(s.windows())
             if name == "observe":
                 text, pic = s.observe(args["window"], bool(args.get("image")), args.get("tree", True),
-                                      int(args.get("max_edge", 1280)))
+                                      int(args.get("max_edge", 1280)), args.get("find", ""),
+                                      args.get("under"), bool(args.get("interactive")))
                 content = [{"type": "text", "text": text}]
                 if pic:
                     content.append({"type": "image", "data": image_b64(pic), "mimeType": "image/png"})

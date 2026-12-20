@@ -28,6 +28,8 @@ APPS = {
     "設定": "ms-settings:", "settings": "ms-settings:",
     "edge": "msedge.exe", "microsoft edge": "msedge.exe",
 }
+LAZY_UIA_EXES = {"msedge.exe", "chrome.exe", "brave.exe", "vivaldi.exe", "opera.exe", "code.exe", "slack.exe",
+                 "discord.exe", "teams.exe", "ms-teams.exe", "obsidian.exe", "notion.exe", "electron.exe", "claude.exe"}
 NEVER_LAUNCH = ("cmd", "powershell", "pwsh", "terminal", "wsl", "bash", "regedit", "コマンド", "ターミナル",
                 "レジストリ", "python", "node", "wt")
 
@@ -150,7 +152,8 @@ class Session:
 
     # ---------------------------------------------------------------- observe
 
-    def observe(self, window: str, image: bool = False, tree: bool = True, max_edge: int = 1280):
+    def observe(self, window: str, image: bool = False, tree: bool = True, max_edge: int = 1280,
+                find: str = "", under: int | None = None, interactive: bool = False):
         """返り値: (文字, PNG のバイト列 or None)"""
         self._check_desktop()
         info = self._resolve(window)
@@ -160,8 +163,17 @@ class Session:
         if tree:
             prev = self.snapshots.get(info.hwnd)
             snap = uia.Snapshot(info.hwnd, self.registry).build()
+            if prev is None and info.exe.lower() in LAZY_UIA_EXES:
+                # Chromium 系は最初の問い合わせを受けてからページの部品を作る（1回目 21 個→2回目 441 個）
+                for _ in range(4):
+                    time.sleep(0.25)
+                    again = uia.Snapshot(info.hwnd, self.registry).build()
+                    grew = len(again.nodes) > len(snap.nodes)
+                    snap = again
+                    if not grew and len(snap.nodes) > 40:
+                        break
             self.snapshots[info.hwnd] = snap
-            text = snap.render(prev)
+            text = snap.render(prev, find=find, under=under, interactive=interactive)
             parts.append(text if text else "（UIA で読める部品がありません。image=true で画像を見てください）")
         pic = None
         if image:

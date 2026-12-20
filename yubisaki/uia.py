@@ -41,7 +41,8 @@ VALUE_TYPES = {"edit", "combobox", "spinner", "slider", "document"}
 # 名前も働きも無ければ、行にせず子だけを出す種類
 PLAIN_CONTAINERS = {"pane", "group", "custom", "window", "titlebar", "separator", "thumb", "scrollbar"}
 
-MAX_NODES = 600
+MAX_NODES = 3000     # 読む上限
+MAX_LINES = 400      # 返す行の上限（超えたら find・under・interactive で絞ってもらう）
 MAX_DEPTH = 30
 MAX_VALUE = 200
 
@@ -173,7 +174,7 @@ class Snapshot:
             try:
                 v = el.GetCurrentPropertyValue(P_VALUE)
                 if isinstance(v, str):
-                    value = v.replace("\r\n", "⏎").replace("\n", "⏎")
+                    value = v.replace("\r\n", "⏎").replace("\n", "⏎").replace("\r", "⏎")
                     if len(value) > MAX_VALUE:
                         value = value[:MAX_VALUE] + f"…（全 {len(v)} 字）"
             except comtypes.COMError:
@@ -184,7 +185,8 @@ class Snapshot:
         rid = _cached(el, P_RUNTIME, None)
         key = tuple(rid) if rid else ("noid", depth, kind, name, rect)
 
-        show = depth > 0 and not (kind in PLAIN_CONTAINERS and not name and not actions)
+        show = depth > 0 and not (kind in PLAIN_CONTAINERS and not name and not actions) \
+            and not (kind in ("text", "image") and not name and not actions)
         if show:
             num = self._reg.number(key)
             n = Node(num, key, kind, name, value, [s for s in states if s], rect, depth, password, actions, el)
@@ -203,26 +205,49 @@ class Snapshot:
             # 窓そのもの（depth 0）は行にしないが、その子は depth 1 から数える
             self._walk(kids.GetElement(i), depth + (1 if show or depth == 0 else 0), password)
 
-    def render(self, previous: "Snapshot | None") -> str:
+    def render(self, previous: "Snapshot | None", *, find: str = "", under: int | None = None,
+               interactive: bool = False) -> str:
         prev = {n.key: n.signature() for n in previous.nodes} if previous else None
+        nodes = self.nodes
+        if under is not None:
+            if under not in self.by_num:
+                return f"部品 {under} はこの読み取りにありません"
+            i = self.nodes.index(self.by_num[under])
+            d = self.nodes[i].depth
+            j = i + 1
+            while j < len(self.nodes) and self.nodes[j].depth > d:
+                j += 1
+            nodes = self.nodes[i:j]
+        if find:
+            f = find.lower()
+            nodes = [n for n in nodes if f in (n.name or "").lower() or f in (n.value or "").lower()]
+        if interactive:
+            nodes = [n for n in nodes if n.actions or n.kind in ("edit", "link", "combobox", "checkbox", "radio")]
         lines = []
-        base = min((n.depth for n in self.nodes), default=1)
-        for n in self.nodes:
+        flat = bool(find or interactive)
+        base = min((n.depth for n in nodes), default=1)
+        for n in nodes:
             mark = " "
             if prev is not None:
                 if n.key not in prev:
                     mark = "+"
                 elif prev[n.key] != n.signature():
                     mark = "~"
-            indent = "  " * min(n.depth - base, 8)
+            indent = "" if flat else "  " * min(n.depth - base, 8)
             s = f"{mark}{indent}{n.num} [{n.kind}] {n.name}"
             if n.value is not None:
                 s += f' = "{n.value}"'
             if n.states:
                 s += f" ({'・'.join(n.states)})"
             lines.append(s)
+        total = len(lines)
+        if total > MAX_LINES:
+            lines = lines[:MAX_LINES] + [f"…ほか {total - MAX_LINES} 行。find（文字で探す）・under（部品の番号の下だけ）・"
+                                         "interactive（操作できる部品だけ）で絞ってください"]
         if self.truncated:
-            lines.append(f"…（部品が {MAX_NODES} 個を超えたので打ち切り）")
+            lines.append(f"…（部品が {MAX_NODES} 個を超えたので、読むのを打ち切りました）")
+        if (find or interactive) and not total:
+            lines.append("当てはまる部品がありません")
         return "\n".join(lines)
 
     def text_contains(self, needle: str) -> bool:
