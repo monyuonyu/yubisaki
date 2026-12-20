@@ -475,8 +475,8 @@ class Session:
                 new = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd not in before_windows]
                 if not new and op in ("click", "invoke", "double_click", "key"):
                     # 伝言で押したときなどは、窓が少し遅れて出る（保存の窓は約 0.6 秒）。
-                    # 伝言なら 1 秒、ほかは 0.4 秒だけ見張る
-                    end_watch = time.monotonic() + (1.0 if "伝言" in how else 0.4)
+                    # 伝言なら 1 秒、ほかは 0.15 秒だけ見張る
+                    end_watch = time.monotonic() + (1.0 if "伝言" in how else 0.15)  # 0.4 だと電卓の8手で3秒かかった
                     while not new and time.monotonic() < end_watch:
                         time.sleep(0.05)
                         new = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd not in before_windows]
@@ -788,7 +788,13 @@ class Session:
             if new and key == last:
                 if time.monotonic() - stable_since >= 0.6:
                     lines = [f"{self._ref_for(i.hwnd, i.pid, i.start)}「{i.title}」 {i.exe}" for i in new]
-                    return "起動しました: " + "、".join(lines)
+                    head = "起動しました: " + "、".join(lines)
+                    # 往復を1回減らすため、開いた窓の操作できる部品をそのまま返す（このあとすぐ act できる）
+                    try:
+                        text, _ = self.observe(self._ref_for(new[0].hwnd, new[0].pid, new[0].start), interactive=True)
+                        return head + "\n" + text
+                    except Exception as e:  # 読めなくても起動は成功している
+                        return head + f"\n（部品を読めませんでした: {e}。observe で読んでください）"
             else:
                 last, stable_since = key, time.monotonic()
         if last:

@@ -37,9 +37,9 @@ ICONDIR = os.path.join(HOME, "icons")
 PKG = os.path.dirname(os.path.abspath(__file__))
 HOTKEY_TEXT = "Ctrl+Alt+Space"
 SETTINGS = os.path.join(HOME, "settings.json")
-MODELS = [("claude-opus-5-5", "Opus 5.5（賢い・既定）"), ("claude-sonnet-5-5", "Sonnet 5.5（速い）"),
+MODELS = [("claude-sonnet-5-5", "Sonnet 5.5（速い・既定）"), ("claude-opus-5-5", "Opus 5.5（賢い・込み入った作業に）"),
           ("claude-haiku-5-5", "Haiku 5.5（いちばん速い・軽い）")]
-DEFAULT_MODEL = MODELS[0][0]
+DEFAULT_MODEL = "claude-sonnet-5-5"  # 2026-12-20 作者: 速さが一番。比べて Sonnet が最速・最少だった
 
 
 def load_settings() -> dict:
@@ -57,12 +57,18 @@ def save_settings(d: dict) -> None:
 
 SYSTEM_PROMPT = (
     "必ず日本語で考え、日本語で書いてください（途中のひとことも）。"
-    "あなたは Windows の画面を操作する助手です。使える道具は yubisaki だけです。"
-    "頼まれたことを画面の上で行い、終わったら結果を日本語で1〜3文で伝えてください。答えは小さな窓に出るので、Markdown の記号（** や # や表）は使わないでください。"
+    "あなたは Windows のパソコンで作業する助手です。画面の操作は yubisaki の道具で、それ以外は Claude Code の道具"
+    "（PowerShell・ファイルの読み書きなど）で行います。CLI でできること（ファイルの検索・集計・整理、情報の取得）は CLI のほうが"
+    "速く確実なので CLI で。画面でしかできないこと（アプリの画面の操作、人が見ている画面の内容）は yubisaki で。"
+    "頼まれたことを行い、終わったら結果を日本語で1〜3文で伝えてください。答えは小さな窓に出るので、Markdown の記号（** や # や表）は使わないでください。"
     "act は live=true で進めてかまいません（安全の判定と確認の窓は本番でも働きます）。"
     "画面は、全体を見る（observe の window=\"screen\"）か窓ごとに部品を読むかを、依頼と状況に合わせて選んでください。"
     "頼まれていない窓や、関係のないタブ・ファイルには触れないでください。"
     "わからないことや、やってよいか迷うことは、操作せずに聞き返してください。"
+    "速さがいちばん大事です。往復を減らすため: 試し（live=false）は使わない。1回の act にできるだけ多くの手をまとめる"
+    "（act の結果に変わった部品が出るので、続けて observe しなくてよいことが多い）。キー入力で済むならボタンを1つずつ押さず、"
+    "type や key でまとめて打つ。open_app は開いた窓の部品も返すので、"
+    "そのまま act してよい。windows は窓がどれかわからないときだけ。画像は文字で足りないときだけ。"
 )
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -323,6 +329,12 @@ def mcp_config() -> str:
 
 
 def describe_tool(name: str, inp: dict) -> str:
+    if not name.startswith("mcp__"):  # Claude Code の道具（CLI など）
+        if name in ("Bash", "PowerShell"):
+            return "コマンド: " + (inp.get("description") or inp.get("command", "")[:60])
+        return {"Read": "ファイルを読んでいます", "Write": "ファイルを書いています", "Edit": "ファイルを直しています",
+                "Glob": "ファイルを探しています", "Grep": "ファイルの中を探しています", "WebFetch": "Web のページを読んでいます",
+                "WebSearch": "Web で調べています"}.get(name, name)
     name = name.rsplit("__", 1)[-1]
     if name == "windows":
         return "画面の窓を確かめています"
@@ -354,6 +366,7 @@ class Runner:
         self.session_id: str | None = None
         self.stopping = False
         self.model = DEFAULT_MODEL
+        self.effort = "low"  # 速さ優先（考える量を減らす）
 
     @property
     def busy(self) -> bool:
@@ -363,8 +376,9 @@ class Runner:
         claude = find_claude()
         if not claude:
             return "Claude Code が見つかりません。インストールして、ログインしてください。"
-        args = [claude, "-p", "--model", self.model, "--output-format", "stream-json", "--verbose",
-                "--tools", "", "--mcp-config", mcp_config(), "--strict-mcp-config",
+        args = [claude, "-p", "--model", self.model, "--effort", self.effort, "--output-format", "stream-json", "--verbose",
+                # CLI の道具も使う。許可の判断は Claude Code の auto モードに任せる（2026-12-20 作者）
+                "--permission-mode", "auto", "--mcp-config", mcp_config(), "--strict-mcp-config",
                 "--allowedTools", "mcp__yubisaki__*", "--append-system-prompt", SYSTEM_PROMPT]
         if self.session_id:
             args += ["--resume", self.session_id]
@@ -405,7 +419,7 @@ class Runner:
             elif t == "result":
                 self.session_id = ev.get("session_id") or self.session_id
                 u = ev.get("usage") or {}
-                log("usage", self.model, json.dumps({"turns": ev.get("num_turns"), "ms": ev.get("duration_ms"),
+                log("usage", self.model, self.effort, json.dumps({"turns": ev.get("num_turns"), "ms": ev.get("duration_ms"),
                                                      "in": u.get("input_tokens"), "out": u.get("output_tokens"),
                                                      "cache_read": u.get("cache_read_input_tokens"),
                                                      "cache_write": u.get("cache_creation_input_tokens"),
@@ -448,6 +462,7 @@ class App:
         self.runner = Runner(self.q)
         self.settings = load_settings()
         self._set_model(args.model or self.settings.get("model") or DEFAULT_MODEL, save=False)
+        self.runner.effort = args.effort or self.settings.get("effort") or "low"
         self.state = "idle"
         self.transcript: list[str] = []
         self.pending_think: str | None = None
@@ -778,6 +793,7 @@ def main() -> None:
     ap.add_argument("--exit-when-done", action="store_true")
     ap.add_argument("--transcript", default="")
     ap.add_argument("--model", default="", help="試験用。設定より優先する")
+    ap.add_argument("--effort", default="", help="試験用（low・medium・high）")
     args = ap.parse_args()
     w.set_dpi_aware()
     mutex = kernel32.CreateMutexW(None, False, "Local\\yubisaki-app")  # noqa: F841（終わるまで持つ）

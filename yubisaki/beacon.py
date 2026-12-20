@@ -14,7 +14,7 @@ from . import winapi as w
 
 PORT = 47120
 STATE = os.path.join(os.environ.get("LOCALAPPDATA", ""), "yubisaki", "app.json")
-MOVE_PAUSE = 0.35  # カーソルが動くのを人が目で追える間
+MOVE_PAUSE = 0.12  # カーソルが動くのが見える最小限（0.35 だと電卓の8手で約3秒かかった）
 
 _sock: socket.socket | None = None
 _checked = 0.0
