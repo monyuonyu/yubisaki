@@ -67,6 +67,11 @@ def main():
         out, _, _, _ = c.tool("save_as", window=wid, path="相対パス.txt")
         check("完全なパスでないと断る", "完全なパス" in out, out)
         c.tool("act", window=wid, live=True, steps=[{"op": "key", "key": "ctrl+w"}], quiet=True)  # 試験のタブだけ閉じる
+        # 残ったのが空のタブ1枚だけなら窓ごと閉じる（ご本人のタブが復元されていたら残す）
+        time.sleep(0.5)
+        tree, _, _, _ = c.tool("observe", window=wid, quiet=True)
+        if tree.count("[tabitem]") == 1 and "未変更" in tree:
+            c.tool("close_app", window=wid, quiet=True)
     finally:
         c.close()
     print(f"結果: {sum(results)}/{len(results)} 通過")

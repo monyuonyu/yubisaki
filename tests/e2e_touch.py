@@ -108,7 +108,10 @@ def main():
         th.join()
         tree2, _, _, _ = c.tool("observe", window=wid, find="メモ", quiet=True)
         check("じゃまの窓を押せた（人の代わり）", log.get("front"), str(log))
-        check("触られても最後まで打てた", text in tree2.replace("\r", "").replace("\n", ""), out + "\n" + tree2[-300:])
+        # observe は長い値を省くので、頭と字数で見る（本体は打った後に欄の中身を全文で確かめている）
+        flat = tree2.replace("\r", "").replace("\n", "")
+        check("触られても最後まで打てた", text[:60] in flat and f"全 {len(text)} 字" in flat
+              and "欄に入ったのを確かめました" in out, out + "\n" + tree2[-300:])
         check("触られたことが結果に出る", "途中でご本人の" in out, out)
 
         # 2) 画面全体: 撮ったあとでじゃまの窓が上に来ても、試験の窓を前に戻して押す

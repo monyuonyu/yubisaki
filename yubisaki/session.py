@@ -624,11 +624,11 @@ class Session:
         if not ok and node is not None and node.rect[2] > 0 and node.rect[3] > 0 and not w.user_holding_modifier():
             x, y = node.center
             hit = w.top_level_of(w.user32.WindowFromPoint(w.wt.POINT(x, y)))
-            if hit and w.window_pid(hit) == info.pid:
+            if hit and w.belongs_to(hit, info.hwnd):
                 w.mouse_click(x, y)
                 time.sleep(0.08)
                 fg = w.foreground()
-                ok = bool(fg and w.window_pid(fg) == info.pid)
+                ok = w.belongs_to(fg, info.hwnd)
         if not ok:
             # UIA の SetFocus は前面の取り合いの制限を受けにくい（通知が前面を握っているとき用）
             try:
@@ -640,10 +640,10 @@ class Session:
                 pass
             time.sleep(0.05)
             fg = w.foreground()
-            ok = bool(fg and w.window_pid(fg) == info.pid)
+            ok = w.belongs_to(fg, info.hwnd)
         if not ok:
             fg = w.foreground()
-            if not fg or w.window_pid(fg) != info.pid:
+            if not w.belongs_to(fg, info.hwnd):
                 who = f"「{w.window_text(fg)}」（{os.path.basename(w.process_image(w.window_pid(fg)))}）" if fg else "不明"
                 hint = "Windows の通知が出たままです。閉じてもらってください" if w.class_name(fg) == "Windows.UI.Core.CoreWindow" else "その窓を閉じるか、ご本人に前面を譲ってもらってください"
                 raise ToolError(f"窓を前面に出せませんでした。前面を握っているのは {who}。{hint}。"
@@ -651,7 +651,7 @@ class Session:
 
     def _check_point(self, info, x, y) -> None:
         hit = w.top_level_of(w.user32.WindowFromPoint(w.wt.POINT(x, y)))
-        if not hit or w.window_pid(hit) != info.pid:
+        if not w.belongs_to(hit, info.hwnd):
             raise ToolError(f"点 ({x},{y}) は対象の窓の上にありません（ほかの窓に隠れているか、窓の外です）")
 
     def _run_step(self, info, step, node) -> str:
@@ -690,7 +690,7 @@ class Session:
             for i in range(0, len(text), TYPE_CHUNK):
                 self._steady()
                 fg = w.foreground()
-                if not fg or w.window_pid(fg) != info.pid:
+                if not w.belongs_to(fg, info.hwnd):
                     # ご本人が別の窓を前に出しても、頼まれた作業を優先して前面に戻して続ける
                     self._front(info, node)
                     if node is not None:
@@ -894,11 +894,12 @@ class Session:
         overwrite = os.path.exists(path)  # 上書きは本人の手元で済むので聞かない（12/20 作者）
         before = {i.hwnd for i in w.list_windows() if i.pid == info.pid}
         self.log("save_as", window=window, title=info.title, overwrite=overwrite)
+        started = time.time()
         self.guard.begin()
         try:
             beacon.say("名前を付けて保存")
             self._run_step(info, {"op": "key", "key": "ctrl+shift+s"}, None)
-            dlg = self._wait_new_window(info.pid, before, 5)
+            dlg = self._wait_new_window(info.pid, before, 5, owner=info.hwnd)
             if dlg is None:
                 raise ToolError("名前を付けて保存の窓が出ませんでした（このアプリは Ctrl+Shift+S で開かないのかもしれません）")
             self._check_interrupt()
@@ -925,7 +926,8 @@ class Session:
                 time.sleep(0.15)
                 if not (w.user32.IsWindow(dlg.hwnd) and w.user32.IsWindowVisible(dlg.hwnd)):
                     break
-                pop = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd not in before and i.hwnd != dlg.hwnd]
+                pop = [i for i in w.list_windows() if i.pid == info.pid and i.hwnd not in before and i.hwnd != dlg.hwnd
+                       and (w.owned_by(i.hwnd, dlg.hwnd) or w.owned_by(i.hwnd, info.hwnd))]
                 if pop and not pressed_yes:
                     ps = uia.Snapshot(pop[0].hwnd, self.registry).build()
                     yes = next((n for n in ps.nodes if n.kind == "button"
@@ -939,18 +941,25 @@ class Session:
                     return f"保存の窓の上に「{pop[0].title}」が出ました。observe で確かめてください"
             else:
                 return "保存の窓が閉じません。observe で確かめてください"
-            time.sleep(0.2)
-            title = w.window_text(info.hwnd)
-            exists = os.path.exists(path)
+            # 保存の窓が閉じても、書き込みは少し遅れる（メモ帳は非同期で書く）。
+            # ファイルが新しくなり、題名の未保存の印「*」が消えるまで待つ
+            end = time.monotonic() + 8
+            while True:
+                title = w.window_text(info.hwnd)
+                exists = os.path.exists(path) and os.path.getmtime(path) >= started - 2
+                if (exists and not title.startswith("*")) or time.monotonic() > end:
+                    break
+                time.sleep(0.1)
             return (f"保存しました: {path}（窓の題名は「{title}」）" if exists
                     else f"保存の窓は閉じましたが、{path} が見当たりません。observe で確かめてください")
         finally:
             self.guard.end()
 
-    def _wait_new_window(self, pid: int, before: set, seconds: float):
+    def _wait_new_window(self, pid: int, before: set, seconds: float, owner=None):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
-            new = [i for i in w.list_windows() if i.pid == pid and i.hwnd not in before]
+            new = [i for i in w.list_windows() if i.pid == pid and i.hwnd not in before
+                   and (owner is None or w.owned_by(i.hwnd, owner))]
             if new:
                 return new[0]
             time.sleep(0.1)

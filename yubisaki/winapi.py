@@ -200,6 +200,33 @@ def top_level_of(hwnd):
     return user32.GetAncestor(hwnd, 2)  # GA_ROOT
 
 
+def owned_by(hwnd, target, depth: int = 8) -> bool:
+    """hwnd の持ち主（GW_OWNER）をたどって target に着くか。"""
+    h = hwnd
+    for _ in range(depth):
+        h = user32.GetWindow(h, 4)  # GW_OWNER
+        if not h:
+            return False
+        if h == target:
+            return True
+    return False
+
+
+def belongs_to(hwnd, target) -> bool:
+    """hwnd が目当ての窓 target そのものか、その窓が持つダイアログ・メニュー・ポップアップか。
+    同じプロセスの別の窓（メモ帳の別の窓など）は含めない（pid で見ると別の窓にキーが入る）。"""
+    if not hwnd or not target:
+        return False
+    root = top_level_of(hwnd) or hwnd
+    if root == target or owned_by(root, target):
+        return True
+    if window_pid(root) != window_pid(target) or user32.GetWindow(root, 4):
+        return False
+    # 持ち主の無い同じプロセスの窓: メニュー・ツール窓・題名の無いポップアップだけ認める
+    ex = user32.GetWindowLongPtrW(root, -20)
+    return class_name(root) == "#32768" or bool(ex & 0x80) or not window_text(root)
+
+
 def foreground():
     return user32.GetForegroundWindow()
 
