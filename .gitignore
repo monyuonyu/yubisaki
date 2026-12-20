@@ -4,3 +4,4 @@ probe/**/bin/
 probe/**/obj/
 __pycache__/
 tools/win/relay.token
+tools/win/relay.log

@@ -19,8 +19,16 @@ srv = subprocess.Popen([sys.executable, "-X", "utf8", "-I", os.path.join(repo, "
 open(os.path.join(here, "relay.pid"), "w").write(f"{os.getpid()} {srv.pid}")
 ls = socket.socket()
 ls.bind(("127.0.0.1", PORT))
-ls.listen(1)
+ls.listen(16)  # 1 だと前の呼び出しの最中に来た接続が溢れて、黙って切られた
 running = True
+logf = open(os.path.join(here, "relay.log"), "a", encoding="utf-8")
+
+
+def log(*a):
+    import time
+    print(time.strftime("%H:%M:%S"), *a, file=logf, flush=True)
+
+
 while running:
     conn, _ = ls.accept()
     with conn, conn.makefile("r", encoding="utf-8") as rf, conn.makefile("w", encoding="utf-8") as wf:
@@ -29,9 +37,11 @@ while running:
         conn.settimeout(10)
         try:
             if rf.readline().strip() != token:
+                log("合言葉が違う")
                 continue
             line = rf.readline()
-        except (socket.timeout, OSError):
+        except (socket.timeout, OSError) as e:
+            log("読めない", repr(e))
             continue
         conn.settimeout(None)
         if not line:
@@ -42,8 +52,14 @@ while running:
             continue
         srv.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
         srv.stdin.flush()
+        log(">", msg.get("method"), msg.get("id"))
         if "id" in msg:
-            wf.write(srv.stdout.readline())
-            wf.flush()
+            reply = srv.stdout.readline()
+            log("<", len(reply))
+            try:
+                wf.write(reply)
+                wf.flush()
+            except OSError as e:
+                log("返せない", repr(e))
 srv.stdin.close()
 srv.wait(5)
