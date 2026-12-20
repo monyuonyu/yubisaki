@@ -780,16 +780,33 @@ class Session:
         return seq, bare
 
     def _wait_expect(self, hwnd, exp: dict) -> tuple[bool, str]:
+        """文字が出る（消える）まで、yubisaki の中で待つ。長い待ち（ダウンロードなど）もモデルを起こさない。
+        最長 15 分。待っているあいだも Esc 2回で止まる。"""
         want, gone = exp.get("text"), exp.get("gone")
-        end = time.monotonic() + min(int(exp.get("timeout_ms", 2000)), 10000) / 1000
+        limit = min(max(int(exp.get("timeout_ms", 2000)), 0), 900_000) / 1000
+        t0 = time.monotonic()
+        end = t0 + limit
+        last_say = 0.0
         while True:
             snap = uia.Snapshot(hwnd, self.registry).build()
             ok = (not want or snap.text_contains(want)) and (not gone or not snap.text_contains(gone))
+            took = time.monotonic() - t0
             if ok:
-                return True, "期待どおり" + (f"「{want}」が出ました" if want else f"「{gone}」が消えました")
+                return True, "期待どおり" + (f"「{want}」が出ました" if want else f"「{gone}」が消えました") + \
+                    (f"（{int(took)} 秒待ちました）" if took >= 3 else "")
+            why = self.guard.interrupted()
+            if why:
+                return False, f"{why}ので、待つのをやめました"
+            if not w.user32.IsWindow(hwnd):
+                return False, "待っているあいだに窓が閉じました"
             if time.monotonic() > end:
-                return False, "期待と違います: " + (f"「{want}」が出ません" if want else f"「{gone}」が消えません")
-            time.sleep(0.1)
+                return False, "期待と違います: " + (f"「{want}」が出ません" if want else f"「{gone}」が消えません") + \
+                    f"（{int(took)} 秒待ちました）"
+            if took - last_say >= 5:
+                last_say = took
+                beacon.say(f"待っています {int(took) // 60}:{int(took) % 60:02d}（「{want or gone}」が{'出る' if want else '消える'}まで）")
+            # 初めの数秒は細かく、長くなったら1秒おきに見る（大きな画面の木を読み続けない）
+            time.sleep(0.1 if took < 5 else 1.0)
 
     # ---------------------------------------------------------------- そのほか
 

@@ -52,7 +52,8 @@ STEP = {
         "expect": {"type": "object", "properties": {
             "text": {"type": "string", "description": "この文字が部品の木に出るまで待つ"},
             "gone": {"type": "string", "description": "この文字が消えるまで待つ"},
-            "timeout_ms": {"type": "integer"}}},
+            "timeout_ms": {"type": "integer", "description": "待つ上限（既定 2000、最長 900000＝15分）。"
+                           "ダウンロードやインストールの終わりは、wait を並べずに expect で1回待つ（モデルを起こさずに待てる）"}}},
     },
     "required": ["op"],
 }

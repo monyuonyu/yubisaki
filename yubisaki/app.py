@@ -76,6 +76,7 @@ SYSTEM_PROMPT = (
     "速さがいちばん大事です。往復を減らすため: 試し（live=false）は使わない。1回の act にできるだけ多くの手をまとめる"
     "（act の結果に変わった部品が出るので、続けて observe しなくてよいことが多い）。キー入力で済むならボタンを1つずつ押さず、"
     "type や key でまとめて打つ。open_app は開いた窓の部品も返すので、そのまま act してよい。"
+    "ダウンロードやインストールの終わりを待つときは、wait を並べず、expect（timeout_ms は最長 900000）で1回で待つ。"
     "open_app の steps で、開いてすぐ打つ手（文字など）も一緒に渡せる。保存は save_as で1回で。windows は窓がどれかわからないときだけ。画像は文字で足りないときだけ。"
 )
 
@@ -414,7 +415,8 @@ class Runner:
             if self.session_id:
                 args += ["--resume", self.session_id]
             # yubisaki の道具を最初から見せる（道具探しの往復を1回減らす）
-            env = dict(os.environ, ENABLE_TOOL_SEARCH="false")
+            # 長い待ち（expect で最長15分）の途中で道具の呼び出しが切れないようにする
+            env = dict(os.environ, ENABLE_TOOL_SEARCH="false", MCP_TOOL_TIMEOUT="960000")
             self.proc = subprocess.Popen(args, cwd=WORK, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
                                          creationflags=0x08000000 | 0x00000200)  # NO_WINDOW | NEW_PROCESS_GROUP
