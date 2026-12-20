@@ -354,3 +354,14 @@ def _do_pattern(node: Node, action: str, text: str | None = None) -> None:
 def _iface(name: str):
     from comtypes.gen import UIAutomationClient as m
     return getattr(m, name)
+
+
+def name_at(x: int, y: int) -> tuple[str, str]:
+    """画面の点にある部品の（名前, 種類）。座標で押す前に、何を押すのかを安全の判定に渡すため。"""
+    try:
+        from comtypes.gen.UIAutomationClient import tagPOINT
+        el = automation().ElementFromPoint(tagPOINT(x, y))
+        kind = TYPES.get(el.CurrentControlType, "")
+        return _clean_name(el.CurrentName or ""), kind if isinstance(kind, str) else ""
+    except Exception:  # 読めないアプリ（ゲームなど）もある
+        return "", ""

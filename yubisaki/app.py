@@ -42,6 +42,7 @@ SYSTEM_PROMPT = (
     "あなたは Windows の画面を操作する助手です。使える道具は yubisaki だけです。"
     "頼まれたことを画面の上で行い、終わったら結果を日本語で1〜3文で伝えてください。答えは小さな窓に出るので、Markdown の記号（** や # や表）は使わないでください。"
     "act は live=true で進めてかまいません（安全の判定と確認の窓は本番でも働きます）。"
+    "画面は、全体を見る（observe の window=\"screen\"）か窓ごとに部品を読むかを、依頼と状況に合わせて選んでください。"
     "頼まれていない窓や、関係のないタブ・ファイルには触れないでください。"
     "わからないことや、やってよいか迷うことは、操作せずに聞き返してください。"
 )
@@ -474,6 +475,8 @@ class App:
         self.hint.pack(fill="x", padx=12, pady=(0, 8))
         p.bind("<Escape>", lambda e: None if self.runner.busy else self.hide())
         self.panel = p
+        p.update_idletasks()
+        user32.SetWindowDisplayAffinity(self._panel_hwnd(), 0x11)  # 画面全体の撮影に写らない（WDA_EXCLUDEFROMCAPTURE）
         self._add("note", "やってほしいことを日本語で書いて Enter を押してください。\n例: メモ帳に今日やることを3つ書いて")
         self._set_state("idle")
 
@@ -597,6 +600,7 @@ class App:
         ex = user32.GetWindowLongPtrW(hwnd, -20)
         # 重ねる・クリックを素通し・ツール窓（一覧に出さない）・前面を取らない
         user32.SetWindowLongPtrW(hwnd, -20, ex | 0x80000 | 0x20 | 0x80 | 0x08000000)
+        user32.SetWindowDisplayAffinity(hwnd, 0x11)  # 画面全体の撮影に写らない
         self.cursor = c
 
     def _cursor_label(self, label: str) -> None:

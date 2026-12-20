@@ -601,3 +601,50 @@ def capture_window(hwnd, max_edge: int = 1280) -> tuple[int, int, bytes, float]:
         b[0::3], b[2::3] = line[2::3], line[0::3]
         rows += b
     return tw, th, bytes(rows), scale
+
+
+def virtual_screen_rect() -> tuple[int, int, int, int]:
+    """全部のモニタを合わせた範囲（左, 上, 幅, 高さ。物理 px）。"""
+    return (user32.GetSystemMetrics(76), user32.GetSystemMetrics(77),
+            user32.GetSystemMetrics(78), user32.GetSystemMetrics(79))
+
+
+def capture_screen(max_edge: int = 1600) -> tuple[int, int, bytes, float, int, int]:
+    """画面全体（全部のモニタ）を撮る。撮影から外した窓（常駐アプリの小窓・カーソル）は写らない。
+    返り値: 幅, 高さ, RGB の行, 縮めた倍率, 左, 上（画像の (0,0) が画面のどこか）。
+    """
+    left, top, w, h = virtual_screen_rect()
+    scale = min(1.0, max_edge / max(w, h))
+    tw, th = max(1, round(w * scale)), max(1, round(h * scale))
+    screen = user32.GetDC(None)
+    dc = gdi32.CreateCompatibleDC(screen)
+    bmp = gdi32.CreateCompatibleBitmap(screen, tw, th)
+    try:
+        old = gdi32.SelectObject(dc, bmp)
+        gdi32.SetStretchBltMode(dc, 4)  # HALFTONE
+        if not gdi32.StretchBlt(dc, 0, 0, tw, th, screen, left, top, w, h, 0x00CC0020 | 0x40000000):  # SRCCOPY|CAPTUREBLT
+            raise RuntimeError("画面を撮れませんでした（画面がロックされているかもしれません）")
+        gdi32.SelectObject(dc, old)
+        bi = BITMAPINFOHEADER(biSize=ctypes.sizeof(BITMAPINFOHEADER), biWidth=tw, biHeight=-th, biPlanes=1,
+                              biBitCount=24, biCompression=0)
+        stride = (tw * 3 + 3) & ~3
+        buf = ctypes.create_string_buffer(stride * th)
+        if gdi32.GetDIBits(dc, bmp, 0, th, buf, ctypes.byref(bi), 0) != th:
+            raise RuntimeError("GetDIBits に失敗")
+    finally:
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(dc)
+        user32.ReleaseDC(None, screen)
+    raw = buf.raw
+    rows = bytearray()
+    for y in range(th):
+        line = raw[y * stride:y * stride + tw * 3]
+        b = bytearray(line)
+        b[0::3], b[2::3] = line[2::3], line[0::3]
+        rows += b
+    return tw, th, bytes(rows), scale, left, top
+
+
+def window_at(x: int, y: int):
+    """画面の点にある一番上の窓（トップレベル）。"""
+    return top_level_of(user32.WindowFromPoint(wt.POINT(x, y)))

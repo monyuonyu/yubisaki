@@ -13,16 +13,20 @@ from .session import Session, ToolError, _log_dir, image_b64
 
 PROTOCOL = "2025-06-18"
 
-INSTRUCTIONS = """yubisaki は Windows の画面を操作する道具です。進め方:
-1. windows で窓の一覧を見る（w1, w2 … の id が付く）。
-2. observe で部品の木を読む。各行の先頭の数字が部品の番号（ref）。行頭の + は前回から増えた部品、~ は変わった部品。
-   UIA で読めないアプリ（ゲーム・キャンバスなど）は image=true で画像を見て、座標で指定する。
-3. act で最大 12 手をまとめて実行する。既定は試し（live=false）で、何が起きるかと確認が要るかだけを返す。
-   本当に動かすときは live=true。押すのはなるべく ref で（UIA で押すので、ポインタを動かさず速い）。
-   expect を付けると、その手の後に期待した文字が出るまで待って確かめる。
-4. 送信・削除・支払いなどの危ない手は、画面にご本人への確認の窓が出る。許可されなければ止まる。
-   パスワードの欄・端末の窓・管理者の窓には入力しない。ご本人がキーやマウスに触ると、その場で止まる。
-   Esc 2 回で停止し、再開には resume（ご本人の確認）が要る。
+INSTRUCTIONS = """yubisaki は Windows の画面を操作する道具です。見方は2つあり、依頼と状況に合わせて切り替える。
+- 画面全体: observe(window="screen") で全部のモニタを1枚の画像で見る（見えている窓の一覧と位置も付く）。
+  act(window="screen") で、その画像の x,y を押したり、前面の窓に文字やキーを送ったりする。
+  向いている場面: 全体の様子をつかむとき、複数の窓にまたがる作業、どの窓に何があるかわからないとき、
+  部品の名前が読めないアプリ（ゲーム・キャンバス・リモート画面など）。
+- 窓ごと: windows で窓の一覧（w1, w2 … の id）→ observe(window=id) で部品の木を読む → act(window=id) で ref の番号で操作。
+  向いている場面: 決まったアプリの中での入力・押下・選択。名前で押すので正確で速く、ポインタも動かさない。
+  observe の各行の先頭の数字が部品の番号（ref）。行頭の + は前回から増えた部品、~ は変わった部品。
+迷ったら、まず画面全体で様子を見て、操作する窓が決まったら窓ごとに切り替えるとよい。
+act は最大 12 手をまとめて実行する。既定は試し（live=false）。本当に動かすときは live=true。
+expect を付けると、その手の後に期待した文字が出るまで待って確かめる（窓ごとのとき）。
+送信・削除・支払いなどの危ない手は、画面にご本人への確認の窓が出る（座標で押すときも、その点の部品の名前で判定する）。
+パスワードの欄・端末の窓・管理者の窓には入力しない。ご本人がキーやマウスに触ると、その場で止まる。
+Esc 2 回で停止し、再開には resume（ご本人の確認）が要る。
 返事・説明は日本語で。"""
 
 STEP = {
@@ -54,20 +58,22 @@ STEP = {
 TOOLS = [
     {"name": "windows", "description": "画面に出ている窓の一覧（id・題名・アプリ・大きさ・状態）。",
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "observe", "description": "窓の部品を番号付きの木で読む。image=true で窓だけの画像も撮る（ほかの窓は写らない）。",
+    {"name": "observe", "description": "window=\"screen\" で画面全体の画像と窓の位置を返す。窓の id なら、その窓の部品を番号付きの木で読む"
+                                       "（image=true で窓だけの画像も撮る）。",
      "inputSchema": {"type": "object", "properties": {
-         "window": {"type": "string", "description": "windows の id（w1 など）か、題名の一部"},
+         "window": {"type": "string", "description": "\"screen\"（画面全体）か、windows の id（w1 など）か、題名の一部"},
          "image": {"type": "boolean", "description": "画像も返す（既定 false。文字で足りないときだけ）"},
          "tree": {"type": "boolean", "description": "部品の木を返す（既定 true）"},
-         "max_edge": {"type": "integer", "description": "画像の長い辺の最大 px（既定 1280）"},
+         "max_edge": {"type": "integer", "description": "画像の長い辺の最大 px（既定: 窓 1280、画面全体 1600）"},
          "find": {"type": "string", "description": "名前か値にこの文字を含む部品だけ（大きいページで）"},
          "under": {"type": "integer", "description": "この番号の部品の下だけ"},
          "interactive": {"type": "boolean", "description": "操作できる部品だけ"},
          "bounds": {"type": "boolean", "description": "各部品の位置を @x,y 幅x高さ で付ける（image=true なら画像の座標）"}},
          "required": ["window"]}},
-    {"name": "act", "description": "窓に対して最大 12 手をまとめて実行する。live=false（既定）は試しで、動かさずに計画と確認の要否を返す。",
+    {"name": "act", "description": "最大 12 手をまとめて実行する。window=\"screen\" なら画面全体の画像の x,y で操作し、"
+                                   "窓の id なら ref の番号で操作する。live=false（既定）は試しで、動かさずに計画と確認の要否を返す。",
      "inputSchema": {"type": "object", "properties": {
-         "window": {"type": "string"}, "steps": {"type": "array", "items": STEP, "maxItems": 12},
+         "window": {"type": "string", "description": "\"screen\" か、窓の id か題名の一部"}, "steps": {"type": "array", "items": STEP, "maxItems": 12},
          "live": {"type": "boolean", "description": "true で本当に動かす"},
          "note": {"type": "string", "description": "この一連の操作の目的"}},
          "required": ["window", "steps"]}},

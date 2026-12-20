@@ -14,6 +14,12 @@ from . import winapi as w
 from .guard import Guard
 
 MAX_STEPS_PER_ACT = 12
+SCREEN_NAMES = {"screen", "画面", "画面全体", "desktop", "全体"}
+SCREEN_EDGE = 1600  # 画面全体の画像の長い辺（窓ごとは 1280）
+
+
+def is_screen(window) -> bool:
+    return isinstance(window, str) and window.strip().lower() in SCREEN_NAMES
 BUDGET = 60          # これだけ本当に動かしたら、続けるかをご本人に聞く
 TYPE_CHUNK = 12      # 文字はこの数ずつ送り、そのたびに前面の窓を確かめ直す（Valen 版）
 
@@ -156,6 +162,8 @@ class Session:
                 find: str = "", under: int | None = None, interactive: bool = False, bounds: bool = False):
         """返り値: (文字, PNG のバイト列 or None)"""
         self._check_desktop()
+        if is_screen(window):
+            return self.observe_screen(max_edge if max_edge != 1280 else SCREEN_EDGE)
         info = self._resolve(window)
         rid = self._ref_for(info.hwnd, info.pid, info.start)
         t0 = time.perf_counter()
@@ -211,6 +219,198 @@ class Session:
         self.log("observe", window=rid, title=info.title, image=image)
         return "\n".join(parts), pic
 
+    # ---------------------------------------------------------------- 画面全体
+
+    def observe_screen(self, max_edge: int) -> tuple[str, bytes]:
+        """画面全体を撮り、窓の一覧を画像の座標で添える。"""
+        t0 = time.perf_counter()
+        wd, ht, rgb, scale, left, top = w.capture_screen(max_edge)
+        self.scales["screen"] = (scale, left, top)
+        # 撮ったときの窓の重なり（上から順）。押す前に、その点の窓が変わっていないかを比べる
+        self.screen_layout = [(i.hwnd, i.title, i.rect) for i in w.list_windows()]
+        fg = w.foreground()
+        lines = [f"画面全体 画像 {wd}x{ht}（座標はこの画像の px。act(window=\"screen\") の x,y にそのまま使える）",
+                 "見えている窓（上にあるものから。@ は画像の座標）:"]
+        for i in w.list_windows():
+            rid = self._ref_for(i.hwnd, i.pid, i.start)
+            l, t, r, b = i.rect
+            x1, y1 = round((l - left) * scale), round((t - top) * scale)
+            x2, y2 = round((r - left) * scale), round((b - top) * scale)
+            if x2 <= 0 or y2 <= 0 or x1 >= wd or y1 >= ht:
+                continue
+            notes = ["前面"] if i.hwnd == fg else []
+            if safety.is_terminal(i.exe, i.cls):
+                notes.append("端末・操作不可")
+            lines.append(f"  {rid} 「{i.title}」 {i.exe} @{x1},{y1} {x2 - x1}x{y2 - y1}"
+                         + (f" ({'・'.join(notes)})" if notes else ""))
+        lines.append("細かい入力や押下は、窓の id で observe すると部品の名前で正確にできます。")
+        lines.append(f"（{(time.perf_counter() - t0) * 1000:.0f}ms）")
+        self.log("observe", window="screen", image=True)
+        return "\n".join(lines), png.encode_rgb(wd, ht, rgb)
+
+    def _layout_at(self, x: int, y: int):
+        """撮ったときに、その点で一番上にあった窓（hwnd, 題名）。一覧に無い場所（タスクバーなど）は None。"""
+        for hwnd, title, (l, t, r, b) in getattr(self, "screen_layout", []):
+            if l <= x < r and t <= y < b:
+                return hwnd, title
+        return None
+
+    def _screen_xy(self, x, y, coords: str) -> tuple[int, int]:
+        if coords == "screen":
+            return int(x), int(y)
+        sc = self.scales.get("screen")
+        if sc is None:
+            raise ToolError("先に observe(window=\"screen\") で画面全体を撮ってください")
+        scale, left, top = sc
+        return left + round(int(x) / scale), top + round(int(y) / scale)
+
+    def act_screen(self, steps: list[dict], live: bool, note: str) -> str:
+        """画面全体の画像の座標で操作する。手ごとに、その点にある窓と部品を調べて安全の判定にかける。
+        文字やキーは前面の窓に送る。"""
+        if live:
+            self._live_precheck()
+        report = []
+        if live:
+            self.guard.begin()
+        try:
+            for n, step in enumerate(steps, 1):
+                op = step.get("op", "")
+                if "ref" in step or "to_ref" in step:
+                    report.append(f"{n}. 画面全体では ref は使えません。x,y で指定するか、窓の id で act してください")
+                    break
+                st = dict(step)
+                pt = None
+                try:
+                    if "x" in st and "y" in st:
+                        pt = self._screen_xy(st["x"], st["y"], step.get("coords", "image"))
+                        st["x"], st["y"] = pt
+                    if "to_x" in st and "to_y" in st:
+                        st["to_x"], st["to_y"] = self._screen_xy(st["to_x"], st["to_y"], step.get("coords", "image"))
+                except (TypeError, ValueError):
+                    report.append(f"{n}. x,y は整数で指定してください")
+                    break
+                st["coords"] = "screen"
+                if op in ("click", "double_click", "right_click", "drag") and pt is None:
+                    report.append(f"{n}. {op} には x,y が要ります")
+                    break
+                hwnd = w.window_at(*pt) if pt else w.foreground()
+                if pt:
+                    was = self._layout_at(*pt)
+                    if was and was[0] != hwnd:
+                        now = w.window_text(hwnd) if hwnd else "（なし）"
+                        report.append(f"{n}. 撮ったときと、その場所の窓が変わっています（撮影時「{was[1]}」→ 今「{now}」）。"
+                                      "押さずに止めました。observe(window=\"screen\") で撮り直してください")
+                        break
+                if not hwnd:
+                    report.append(f"{n}. その場所に窓がありません")
+                    break
+                info = w.window_info(hwnd)
+                name, kind = uia.name_at(*pt) if pt else ("", "")
+                what = f"「{name}」" if name else (f"({step.get('x')},{step.get('y')})" if pt else "前面の窓")
+                head = f"{n}. {op} {what}（窓「{info.title}」）"
+                v = safety.check_window(info.exe, info.cls, info.title, info.integrity, self.own_il)
+                if v.level == "deny":
+                    report.append(f"{head} → やめました: {v.reason}")
+                    break
+                verdict = safety.check_step(op, text=st.get("text", ""), key=st.get("key", ""), target_name=name,
+                                            note=step.get("note", "") or note)
+                if verdict.level == "deny":
+                    report.append(f"{head} → やめました: {verdict.reason}")
+                    break
+                if not live:
+                    report.append(head + (f" → 本番では確認が出ます（{verdict.reason}）" if verdict.level == "ask"
+                                          else " → 試し（動かしていません）"))
+                    continue
+                label = self._screen_label(op, name, kind, st)
+                if verdict.level == "ask" and not self._confirm(info.title, label, verdict.reason,
+                                                                step.get("note") or note):
+                    report.append(f"{head} → ご本人が許可しませんでした。ここで止めます")
+                    break
+                if not self._budget_ok(info.title):
+                    report.append(f"{head} → 手数の上限で止めました")
+                    break
+                if pt:
+                    beacon.point(pt[0], pt[1], label)
+                else:
+                    beacon.say(label)
+                try:
+                    if op == "type":
+                        if pt:  # 打つ場所を指したときは、そこをクリックしてから打つ
+                            w.mouse_click(*pt)
+                            time.sleep(0.15)
+                        elif w.foreground() != hwnd:
+                            raise ToolError("前面の窓が変わりました")
+                        how = self._type_front(st)
+                    else:
+                        how = self._run_step(info, st, None)
+                except (ToolError, uia.UiaError, w.InputBlocked) as e:
+                    report.append(f"{head} → 失敗: {e}")
+                    break
+                self.live_steps += 1
+                why = self.guard.interrupted()
+                if why:
+                    report.append(f"{head} → {how}。ただし{why}ので、ここで止めました")
+                    break
+                report.append(f"{head} → {how}")
+        finally:
+            if live:
+                self.guard.end()
+        if live:
+            time.sleep(0.3)
+            report.append("画面が変わったかは observe(window=\"screen\") で確かめてください")
+        self.log("act", window="screen", live=live, note=note,
+                 steps=[{k: (f"<{len(v)} 字>" if k == "text" else v) for k, v in s.items()} for s in steps])
+        return f"画面全体 {'本番' if live else '試し'}\n" + "\n".join(report)
+
+    def _live_precheck(self) -> None:
+        if self.guard.stopped:
+            raise ToolError(f"停止中です（{self.guard.stop_reason}）。続けるには resume を呼んでください（ご本人の確認が出ます）")
+        if not self.hooks_ok or not self.guard.alive():
+            raise ToolError("見張りのフックが動いていないので、本当の操作はしません")
+        if w.user_holding_modifier():
+            raise ToolError("いま Shift・Ctrl・Alt・Win のどれかが押されています。離してからにします")
+
+    def _confirm(self, title: str, what: str, reason: str, note: str, answer: bool = False):
+        """ご本人に確認の窓を出す。answer=True なら 'yes'/'no'/'timeout' を、でなければ許可されたかを返す。"""
+        self.guard.end()
+        ans = confirm.ask(title, f"次の操作をしてよいですか？\n{what}",
+                          f"窓: {title}\n理由: {reason}\n説明: {note or '（なし）'}")
+        self.guard.begin()
+        self.log("confirm", title=title, what=what, answer=ans, reason=reason)
+        return ans if answer else ans == "yes"
+
+    def _budget_ok(self, title: str) -> bool:
+        if self.live_steps < self.budget:
+            return True
+        self.guard.end()
+        ans = confirm.ask(title, f"{self.live_steps} 手を動かしました。続けてよいですか？",
+                          f"続けると、さらに {BUDGET} 手まで動かします。")
+        self.guard.begin()
+        if ans != "yes":
+            return False
+        self.budget += BUDGET
+        return True
+
+    @staticmethod
+    def _screen_label(op: str, name: str, kind: str, st: dict) -> str:
+        what = f"「{name}」" if name else "ここ"
+        t = st.get("text", "")
+        return {"click": f"{what}を押す", "double_click": f"{what}をダブルクリック", "right_click": f"{what}を右クリック",
+                "type": f"「{t[:30]}」と打つ", "key": f"キー {st.get('key', '')}", "drag": f"{what}からドラッグ",
+                "scroll": f"{what}をスクロール"}.get(op, op)
+
+    def _type_front(self, st: dict) -> str:
+        """場所を指さずに、前面の窓へ文字を打つ（直前のクリックで入れ先が決まっている前提）。"""
+        text = st.get("text", "")
+        for i in range(0, len(text), TYPE_CHUNK):
+            if w.user_holding_modifier():
+                raise ToolError("Shift・Ctrl・Alt・Win が押されたので止めました")
+            why = self.guard.interrupted()
+            if why:
+                raise ToolError(f"{why}ので止めました")
+            w.send_unicode(text[i:i + TYPE_CHUNK])
+        return f"{len(text)} 字を打ちました"
+
     # ---------------------------------------------------------------- act
 
     def act(self, window: str, steps: list[dict], live: bool = False, note: str = "") -> str:
@@ -219,18 +419,15 @@ class Session:
             raise ToolError("steps が空です")
         if len(steps) > MAX_STEPS_PER_ACT:
             raise ToolError(f"1回の act は {MAX_STEPS_PER_ACT} 手までです")
+        if is_screen(window):
+            return self.act_screen(steps, live, note)
         info = self._resolve(window)
         rid = self._ref_for(info.hwnd, info.pid, info.start)
         v = safety.check_window(info.exe, info.cls, info.title, info.integrity, self.own_il)
         if v.level == "deny":
             raise ToolError(v.reason)
         if live:
-            if self.guard.stopped:
-                raise ToolError(f"停止中です（{self.guard.stop_reason}）。続けるには resume を呼んでください（ご本人の確認が出ます）")
-            if not self.hooks_ok or not self.guard.alive():
-                raise ToolError("見張りのフックが動いていないので、本当の操作はしません")
-            if w.user_holding_modifier():
-                raise ToolError("いま Shift・Ctrl・Alt・Win のどれかが押されています。離してからにします")
+            self._live_precheck()
 
         snap = self.snapshots.get(info.hwnd)
         before_windows = {i.hwnd for i in w.list_windows() if i.pid == info.pid}
@@ -256,23 +453,14 @@ class Session:
                     report.append(head + (f" → 本番では確認が出ます（{verdict.reason}）" if verdict.level == "ask" else " → 試し（動かしていません）"))
                     continue
                 if verdict.level == "ask":
-                    self.guard.end()
-                    ans = confirm.ask(info.title, f"次の操作をしてよいですか？\n{self._human(step, node)}",
-                                      f"窓: {info.title}\n理由: {verdict.reason}\n説明: {step.get('note') or note or '（なし）'}")
-                    self.guard.begin()
-                    self.log("confirm", window=rid, step=n, answer=ans, reason=verdict.reason)
+                    ans = self._confirm(info.title, self._human(step, node), verdict.reason,
+                                        step.get("note") or note, answer=True)
                     if ans != "yes":
                         report.append(f"{head} → ご本人が許可しませんでした（{ans}）。ここで止めます")
                         break
-                if self.live_steps >= self.budget:
-                    self.guard.end()
-                    ans = confirm.ask(info.title, f"{self.live_steps} 手を動かしました。続けてよいですか？",
-                                      f"続けると、さらに {BUDGET} 手まで動かします。")
-                    self.guard.begin()
-                    if ans != "yes":
-                        report.append(f"{head} → 手数の上限で止めました")
-                        break
-                    self.budget += BUDGET
+                if not self._budget_ok(info.title):
+                    report.append(f"{head} → 手数の上限で止めました")
+                    break
                 self._show(info, step, node)
                 try:
                     how = self._run_step(info, step, node)
