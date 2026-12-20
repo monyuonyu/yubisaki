@@ -2,7 +2,9 @@
 # Windows の画面のセッションで中継（tools/win/relay.py）を起動し、ssh のトンネルを張る。止めるのは tools/ycall.py STOP
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-host=user@host
+# Windows 機の ssh の宛先は YUBISAKI_WIN_HOST か、git に入れない tools/win/host に書く（例: user@host）
+host=${YUBISAKI_WIN_HOST:-$(cat "$(dirname "$0")/win/host" 2>/dev/null)}
+[[ -n $host ]] || { echo "Windows 機の宛先を YUBISAKI_WIN_HOST か tools/win/host に書いてください" >&2; exit 2; }
 remote='C:\skydive-lab\yubisaki-repo'
 # 前の中継が残っていればポートを握ったままなので、書き残した番号で止める（自分が起動したものだけ）
 ssh "$host" "if (Test-Path '$remote\\tools\\win\\relay.pid') { (Get-Content '$remote\\tools\\win\\relay.pid').Split(' ') | % { Stop-Process -Id ([int]\$_) -Force -ErrorAction SilentlyContinue } }" >/dev/null || true
