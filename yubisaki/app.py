@@ -55,11 +55,17 @@ def save_settings(d: dict) -> None:
     with open(SETTINGS, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, indent=2)
 
+# 指先からは外す道具（Claude Code の CLI・ファイル・ウェブの道具）
+CLI_TOOLS = ["Bash", "PowerShell", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep",
+             "WebFetch", "WebSearch", "Agent", "Task", "TodoWrite", "KillShell", "BashOutput", "Monitor"]
+
 SYSTEM_PROMPT = (
     "必ず日本語で考え、日本語で書いてください（途中のひとことも）。"
-    "あなたは Windows のパソコンで作業する助手です。画面の操作は yubisaki の道具で、それ以外は Claude Code の道具"
-    "（PowerShell・ファイルの読み書きなど）で行います。CLI でできること（ファイルの検索・集計・整理、情報の取得）は CLI のほうが"
-    "速く確実なので CLI で。画面でしかできないこと（アプリの画面の操作、人が見ている画面の内容）は yubisaki で。"
+    "あなたは Windows のパソコンを、画面の操作だけで動かす助手（指先）です。使える道具は yubisaki だけです。"
+    "コマンドやファイルの直接の読み書きはできません。調べものもダウンロードもインストールも、人と同じように画面で行います"
+    "（ブラウザ・エクスプローラー・アプリの画面）。そうすると全部がご本人の画面に出て、ご本人も手を出せます。"
+    "アプリやインストーラを開くときも、エクスプローラーやスタートメニュー（open_app）から開きます。"
+    "Windows の警告（スマート アプリ コントロール・ユーザー アカウント制御など）が出たら、ご本人に任せて待ち、内容を伝えます。"
     "頼まれたことを行い、終わったら結果を日本語で1〜3文で伝えてください。答えは小さな窓に出るので、Markdown の記号（** や # や表）は使わないでください。"
     "act は live=true で進めてかまいません（安全の判定と確認の窓は本番でも働きます）。"
     "画面は、全体を見る（observe の window=\"screen\"）か窓ごとに部品を読むかを、依頼と状況に合わせて選んでください。"
@@ -397,9 +403,11 @@ class Runner:
                 return "Claude Code が見つかりません。インストールして、ログインしてください。"
             args = [claude, "-p", "--model", self.model, "--effort", self.effort,
                     "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                    # CLI の道具も使う。許可の判断は Claude Code の auto モードに任せる（2026-12-20 作者）
-                    "--permission-mode", "auto", "--mcp-config", mcp_config(), "--strict-mcp-config",
+                    # 指先は画面の操作だけ（2026-12-20 作者「指先の動きは全部 GUI ベース。CUI の速い部分は Claude Code 側」）。
+                    # yubisaki の道具だけを許し、CLI やファイルの道具は外す（全部画面に出て、ご本人も手を出せる）
+                    "--permission-mode", "dontAsk", "--mcp-config", mcp_config(), "--strict-mcp-config",
                     "--allowedTools", "mcp__yubisaki__*",
+                    "--disallowedTools", *CLI_TOOLS,
                     # 文脈を少し軽くする（スキルの一覧・毎回変わる部分・Chrome の道具を入れない）
                     "--disable-slash-commands", "--exclude-dynamic-system-prompt-sections", "--no-chrome",
                     "--append-system-prompt", SYSTEM_PROMPT]
