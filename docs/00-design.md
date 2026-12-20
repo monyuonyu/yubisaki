@@ -157,7 +157,7 @@ yubisaki の MCP サーバー（Python、1つのプロセス）
 
 ## 11. 今の状態（2026-12-20）
 - 0.1.0。Windows 機に install.ps1 で入れ、`claude mcp get yubisaki` が Connected。
-- 試験：単体 8/8、e2e_basic 20/20、e2e_edge 9/9、e2e_dialog 4/4、e2e_more 6/6（tools/test_all.sh）。
+- 試験：単体 8/8、e2e_basic 20/20、e2e_edge 9/9、e2e_dialog 4/4、e2e_more 6/6、e2e_confirm 7/7（確認の窓：やめる・許可・時間切れ）（tools/test_all.sh）。
 - 普段のアプリ：電卓・エクスプローラー・メモ帳・設定・Edge は読めて操作できた。
 - わかっている癖
   - 古い WinForms の TextBox は Ctrl+A を処理しない（アプリ側の仕様）。
@@ -167,4 +167,4 @@ yubisaki の MCP サーバー（Python、1つのプロセス）
 ## 12. 決めていないこと
 - GitHub で公開するか（ライセンスは Apache-2.0 で置いた）。
 - 確認の窓の範囲（今は危険と判定したときだけ。毎回にする設定は未実装）。
-- 本物の Claude Code（Windows 側）での試験は、作者のログイン待ち。確認の窓を本番で押す試験も未。
+- 本物の Claude Code（Windows 側）での試験は、作者のログイン待ち。確認の窓は試験の補助が押す形で確かめた（7/7）。人が押す試験は未。

@@ -257,8 +257,8 @@ class Session:
                     continue
                 if verdict.level == "ask":
                     self.guard.end()
-                    ans = confirm.ask(info.title, f"次の操作をしてよいですか？\n{self._describe(step, node)}",
-                                      f"理由: {verdict.reason}\n説明: {step.get('note') or note or '（なし）'}")
+                    ans = confirm.ask(info.title, f"次の操作をしてよいですか？\n{self._human(step, node)}",
+                                      f"窓: {info.title}\n理由: {verdict.reason}\n説明: {step.get('note') or note or '（なし）'}")
                     self.guard.begin()
                     self.log("confirm", window=rid, step=n, answer=ans, reason=verdict.reason)
                     if ans != "yes":
@@ -356,6 +356,24 @@ class Session:
         if op == "wait":
             extra = f" {step.get('ms', 500)}ms"
         return f"{op} {target}{extra}".strip()
+
+    @staticmethod
+    def _human(step: dict, node) -> str:
+        """確認の窓に出す、人が読む言い方。"""
+        KIND = {"button": "ボタン", "edit": "入力欄", "checkbox": "チェック", "link": "リンク", "menuitem": "メニュー",
+                "listitem": "項目", "tab": "タブ", "combobox": "選ぶ欄", "radio": "選択肢"}
+        op = step.get("op", "?")
+        what = (f"「{node.name}」" + KIND.get(node.kind, "")) if node and node.name else (
+            f"画面の ({step.get('x')}, {step.get('y')}) の位置" if "x" in step else "今の場所")
+        t = step.get("text", "")
+        t = f"「{t[:60]}{'…' if len(t) > 60 else ''}」"
+        return {
+            "click": f"{what}を押す", "invoke": f"{what}を押す", "toggle": f"{what}を切り替える",
+            "select": f"{what}を選ぶ", "expand": f"{what}を開く・閉じる", "focus": f"{what}に入る",
+            "set_value": f"{what}に {t} を入れる", "type": f"{what}に {t} と打つ",
+            "key": f"キー {step.get('key', '')} を押す", "drag": f"{what}からドラッグする",
+            "scroll": f"{what}をスクロールする",
+        }.get(op, f"{op} {what}")
 
     def _point(self, info, step, node) -> tuple[int, int]:
         if node is not None:
