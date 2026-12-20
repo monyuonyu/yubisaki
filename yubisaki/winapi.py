@@ -454,12 +454,25 @@ def mouse_move(x: int, y: int) -> None:
     _send([_mouse(0x1 | 0x8000 | 0x4000, ax, ay)])  # MOVE|ABSOLUTE|VIRTUALDESK
 
 
-def mouse_click(x: int, y: int, button: str = "left", count: int = 1) -> None:
+def _cursor_pos() -> tuple[int, int]:
+    pt = wt.POINT()
+    user32.GetCursorPos(ctypes.byref(pt))
+    return pt.x, pt.y
+
+
+def _back_to(pos: tuple[int, int]):
+    bx, by = _abs(*pos)
+    return _mouse(0x1 | 0x8000 | 0x4000, bx, by)
+
+
+def mouse_click(x: int, y: int, button: str = "left", count: int = 1, restore: bool = True) -> None:
+    """本物のマウスで押す。押したらすぐ元の場所へ戻す（ご本人のマウスを持っていったままにしない）。"""
     down, up = MOUSE_FLAGS[button]
     ax, ay = _abs(x, y)
     move = _mouse(0x1 | 0x8000 | 0x4000, ax, ay)
-    # 移動と押下を1回の SendInput で送る（間に人のマウスの動きが割り込めない）
-    _send([move] + [_mouse(down), _mouse(up)] * count)
+    back = [_back_to(_cursor_pos())] if restore else []
+    # 移動・押下・戻りを1回の SendInput で送る（間に人のマウスの動きが割り込めない）
+    _send([move] + [_mouse(down), _mouse(up)] * count + back)
 
 
 def mouse_drag(x1: int, y1: int, x2: int, y2: int, button: str = "left", steps: int = 12) -> None:
@@ -474,10 +487,11 @@ def mouse_drag(x1: int, y1: int, x2: int, y2: int, button: str = "left", steps: 
         _send([_mouse(up)])
 
 
-def mouse_wheel(x: int, y: int, notches: int, horizontal: bool = False) -> None:
-    mouse_move(x, y)
+def mouse_wheel(x: int, y: int, notches: int, horizontal: bool = False, restore: bool = True) -> None:
     flag = 0x1000 if horizontal else 0x0800
-    _send([_mouse(flag, data=(notches if horizontal else -notches) * 120)])
+    ax, ay = _abs(x, y)
+    back = [_back_to(_cursor_pos())] if restore else []
+    _send([_mouse(0x1 | 0x8000 | 0x4000, ax, ay), _mouse(flag, data=(notches if horizontal else -notches) * 120)] + back)
 
 
 def mouse_nudge() -> None:

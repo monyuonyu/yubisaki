@@ -653,8 +653,9 @@ class App:
         self.entry.bind("<FocusOut>", lambda e: self._placeholder(True))
         self.field.bind("<Configure>", lambda e: self._draw_field())
         self.field.tag_bind("btn", "<Button-1>", lambda e: self.on_button())
-        self.field.tag_bind("btn", "<Enter>", lambda e: self._draw_btn(hover=True))
-        self.field.tag_bind("btn", "<Leave>", lambda e: self._draw_btn(hover=False))
+        # 乗った・離れたで描き直すと「離れた」「乗った」が無限に続いて固まった（12/20）。色だけ変える
+        self.field.tag_bind("btn", "<Enter>", lambda e: self._hover_btn(True))
+        self.field.tag_bind("btn", "<Leave>", lambda e: self._hover_btn(False))
         self.placeholder_on = False
         self.hint = tk.Label(p, text="", font=f(8), bg=C["bg"], fg=C["faint"], anchor="w")
         self.hint.pack(fill="x", padx=self.px(16), pady=(0, self.px(10)))
@@ -705,7 +706,8 @@ class App:
         x2, y1 = wd - self.px(5), self.px(5)
         x1, y2 = x2 - d, y1 + d
         col = (C["stop_d"] if hover else C["stop"]) if busy else (C["accent_d"] if hover else C["accent"])
-        cv.create_oval(x1, y1, x2, y2, fill=col, outline=col, tags="btn")
+        self._btn_cols = ((C["stop"], C["stop_d"]) if busy else (C["accent"], C["accent_d"]))
+        self._btn_oval = cv.create_oval(x1, y1, x2, y2, fill=col, outline=col, tags="btn")
         cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
         if busy:  # 止める: 白い四角
             q = self.px(5)
@@ -716,6 +718,12 @@ class App:
             cv.create_line(cx - a, cy - 1, cx, cy - a, cx + a, cy - 1, fill="white", width=max(2, self.px(2)),
                            capstyle="round", joinstyle="round", tags="btn")
         cv.configure(cursor="hand2")
+
+    def _hover_btn(self, on: bool) -> None:
+        if getattr(self, "_btn_oval", None) is None:
+            return
+        col = self._btn_cols[1 if on else 0]
+        self.field.itemconfigure(self._btn_oval, fill=col, outline=col)
 
     def _placeholder(self, on: bool) -> None:
         """入力欄が空のときに薄い案内を出す。"""
