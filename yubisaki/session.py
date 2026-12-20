@@ -786,7 +786,7 @@ class Session:
         before = {i.hwnd for i in w.list_windows()}
         self.last_opened = None
         os.startfile(target)
-        self.log("open_app", name=name, target=os.path.basename(target))
+        self.log("open_app", name=name, target=os.path.basename(target) if not target.startswith("shell:") else target)
         # 起動直後の仮の窓（スプラッシュ）が本物と入れ替わることがある（電卓など）ので、
         # 新しい窓の顔ぶれが 0.6 秒変わらなくなってから返す
         end = time.monotonic() + 10
@@ -903,6 +903,19 @@ class Session:
             for p in glob.glob(os.path.join(glob.escape(r), "**", "*.lnk"), recursive=True):
                 if os.path.splitext(os.path.basename(p))[0].lower() == name.lower():
                     return p
+        # ストア形式（MSIX）のアプリは .lnk が無いので、アプリ一覧（shell:AppsFolder）から探す
+        try:
+            import comtypes.client
+            sh = comtypes.client.CreateObject("Shell.Application", dynamic=True)
+            items = sh.NameSpace("shell:::{4234d49b-0245-4df3-b780-3893943456e1}").Items()
+            for i in range(items.Count):
+                it = items.Item(i)
+                if (it.Name or "").lower() == name.lower():
+                    aumid = it.Path or ""
+                    if aumid and not any(b in aumid.lower() for b in NEVER_LAUNCH):
+                        return "shell:AppsFolder\\" + aumid
+        except Exception:
+            pass
         return None
 
     def close_app(self, window: str) -> str:
