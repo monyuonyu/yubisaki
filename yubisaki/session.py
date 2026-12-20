@@ -144,7 +144,7 @@ class Session:
             if self.own_il is not None and i.integrity is not None and i.integrity > self.own_il:
                 notes.append("管理者・操作不可")
             if safety.is_terminal(i.exe, i.cls):
-                notes.append("端末・操作不可")
+                notes.append("端末・入力は確認つき")
             if i.owner:
                 orid = self._ref_by_hwnd.get(i.owner)
                 notes.append(f"{orid} のダイアログ" if orid else "ダイアログ")
@@ -241,7 +241,7 @@ class Session:
                 continue
             notes = ["前面"] if i.hwnd == fg else []
             if safety.is_terminal(i.exe, i.cls):
-                notes.append("端末・操作不可")
+                notes.append("端末・入力は確認つき")
             lines.append(f"  {rid} 「{i.title}」 {i.exe} @{x1},{y1} {x2 - x1}x{y2 - y1}"
                          + (f" ({'・'.join(notes)})" if notes else ""))
         lines.append("細かい入力や押下は、窓の id で observe すると部品の名前で正確にできます。")
@@ -314,7 +314,9 @@ class Session:
                     report.append(f"{head} → やめました: {v.reason}")
                     break
                 verdict = safety.check_step(op, text=st.get("text", ""), key=st.get("key", ""), target_name=name,
-                                            note=step.get("note", "") or note)
+                                            note=step.get("note", "") or note, claude=safety.is_claude(info.exe))
+                if v.level == "ask" and verdict.level == "ok":
+                    verdict = v
                 if verdict.level == "deny":
                     report.append(f"{head} → やめました: {verdict.reason}")
                     break
@@ -380,6 +382,19 @@ class Session:
         self.log("confirm", title=title, what=what, answer=ans, reason=reason)
         return ans if answer else ans == "yes"
 
+    def _window_gate(self, info, live: bool, note: str) -> str:
+        """窓そのものの判定。拒むのは yubisaki 自身の窓と、Windows が届けない管理者の窓だけ。
+        ほかは、本番ならご本人に確かめる。返すのは試しのときに添える一言。"""
+        v = safety.check_window(info.exe, info.cls, info.title, info.integrity, self.own_il)
+        if v.level == "deny":
+            raise ToolError(v.reason)
+        if v.level == "ask":
+            if not live:
+                return f"（本番では、この窓に入れてよいか確認が出ます: {v.reason}）"
+            if not self._confirm(info.title, f"「{info.title}」で操作する", v.reason, note):
+                raise ToolError("ご本人が、この窓での操作を許可しませんでした")
+        return ""
+
     def _budget_ok(self, title: str) -> bool:
         if self.live_steps < self.budget:
             return True
@@ -424,15 +439,13 @@ class Session:
             return self.act_screen(steps, live, note)
         info = self._resolve(window)
         rid = self._ref_for(info.hwnd, info.pid, info.start)
-        v = safety.check_window(info.exe, info.cls, info.title, info.integrity, self.own_il)
-        if v.level == "deny":
-            raise ToolError(v.reason)
         if live:
             self._live_precheck()
+        gate = self._window_gate(info, live, note)
 
         snap = self.snapshots.get(info.hwnd)
         before_windows = {i.hwnd for i in w.list_windows() if i.pid == info.pid}
-        report = []
+        report = [gate] if gate else []
         self.log("act", window=rid, live=live, note=note,
                  steps=[{k: (f"<{len(v)} 字>" if k == "text" else v) for k, v in s.items()} for s in steps])
 
@@ -445,7 +458,7 @@ class Session:
                 verdict = safety.check_step(
                     op, text=step.get("text", ""), key=step.get("key", ""),
                     target_name=(node.name if node else ""), note=step.get("note", "") or note,
-                    password=bool(node and node.password))
+                    password=bool(node and node.password), claude=safety.is_claude(info.exe))
                 head = f"{n}. {self._describe(step, node)}"
                 if verdict.level == "deny":
                     report.append(f"{head} → やめました: {verdict.reason}")
@@ -817,19 +830,14 @@ class Session:
         同じ名前のファイルがあれば、上書きしてよいかをご本人に確かめる。"""
         self._check_desktop()
         info = self._resolve(window)
-        v = safety.check_window(info.exe, info.cls, info.title, info.integrity, self.own_il)
-        if v.level == "deny":
-            raise ToolError(v.reason)
         if not re.match(r"^[A-Za-z]:\\", path or ""):
             raise ToolError("保存先は C:\\… の形の完全なパスで指定してください")
         folder = os.path.dirname(path)
         if not os.path.isdir(folder):
             raise ToolError(f"フォルダ「{folder}」がありません")
         self._live_precheck()
-        overwrite = os.path.exists(path)
-        if overwrite and not self._confirm(info.title, f"「{path}」に上書きして保存する",
-                                           "同じ名前のファイルがあります（上書きすると元に戻せません）", note):
-            return "ご本人が上書きを許可しませんでした。保存していません"
+        self._window_gate(info, True, note)
+        overwrite = os.path.exists(path)  # 上書きは本人の手元で済むので聞かない（12/20 作者）
         before = {i.hwnd for i in w.list_windows() if i.pid == info.pid}
         self.log("save_as", window=window, title=info.title, overwrite=overwrite)
         self.guard.begin()
@@ -921,9 +929,7 @@ class Session:
     def close_app(self, window: str) -> str:
         self._check_desktop()
         info = self._resolve(window)
-        v = safety.check_window(info.exe, info.cls, info.title, info.integrity, self.own_il)
-        if v.level == "deny":
-            raise ToolError(v.reason)
+        self._window_gate(info, True, "")
         w.post_close(info.hwnd)
         self.log("close_app", title=info.title)
         time.sleep(0.8)

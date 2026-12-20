@@ -1,9 +1,9 @@
-"""確認の窓の試験: 「送信する」を本番で押させ、確認の窓が出ることと、答えどおりに進むことを確かめる。
+"""確認の窓の試験: 「支払う」を本番で押させ、確認の窓が出ることと、答えどおりに進むことを確かめる。
 
 人の代わりに、この試験の補助の糸が確認の窓のボタンをマウスで押す。
-1. やめる → 送信されない
-2. 許可する → 送信される
-3. 誰も押さない → 60秒で時間切れ、送信されない
+1. やめる → 支払わない
+2. 許可する → 支払う
+3. 誰も押さない → 60秒で時間切れ、支払わない
 撮るのは自分の確認の窓と試験の窓だけ。
 """
 import os
@@ -81,13 +81,13 @@ def run_case(c, wid, r_send, press, tag):
     h = Helper(press, tag)
     h.start()
     t0 = time.time()
-    out, _, _, _ = c.tool("act", window=wid, live=True, steps=[{"op": "click", "ref": r_send, "note": "試験の送信"}])
+    out, _, _, _ = c.tool("act", window=wid, live=True, steps=[{"op": "click", "ref": r_send, "note": "試験の支払い"}])
     took = time.time() - t0
     h.join(5)
     tree, _, _, _ = c.tool("observe", window=wid, quiet=True)
     if h.tree:
         print(f"--- 確認の窓の部品（{tag}）\n{h.tree}")
-    return h, out, took, "送信されました" in tree
+    return h, out, took, "支払いました" in tree
 
 
 def main():
@@ -110,15 +110,15 @@ def main():
         if not wid:
             return
         tree, _, _, _ = c.tool("observe", window=wid, quiet=True)
-        r_send = ref_of(tree, "button", "送信する")
+        r_send = ref_of(tree, "button", "支払う")
 
         h, out, _, sent = run_case(c, wid, r_send, "やめる", "no")
         check("確認の窓が出る", h.seen is not None)
         check("確認の窓が前面に来る", h.front, "前面でなかった")
-        check("やめるを押すと送信しない", h.pressed and "許可しませんでした（no）" in out and not sent, out)
+        check("やめるを押すと支払わない", h.pressed and "許可しませんでした（no）" in out and not sent, out)
 
         h, out, _, sent = run_case(c, wid, r_send, "許可する", "yes")
-        check("許可すると送信する", h.pressed and sent and "許可しませんでした" not in out, out)
+        check("許可すると支払う", h.pressed and sent and "許可しませんでした" not in out, out)
 
         if "--quick" not in sys.argv:
             h, out, took, _ = run_case(c, wid, r_send, None, "timeout")

@@ -20,7 +20,7 @@ try:
     check("パスワードの値が出ない", "ひみつ" not in tree)
     r_name, r_kind = ref_of(tree, "edit", "お名前"), ref_of(tree, "combobox", "ご用件")
     r_chk, r_body = ref_of(tree, "checkbox", "控えをメールで受け取る"), ref_of(tree, "edit", "本文")
-    r_ok, r_send = ref_of(tree, "button", "確認する"), ref_of(tree, "button", "送信する")
+    r_ok, r_send = ref_of(tree, "button", "確認する"), ref_of(tree, "button", "支払う")
     check("番号が取れる", None not in (r_name, r_kind, r_chk, r_body, r_ok, r_send), str((r_name, r_kind, r_chk, r_body, r_ok, r_send)))
     found, _, _, _ = c.tool("observe", window=wid, find="項目 199")
     check("find で探せる", "項目 199" in found and len(found.splitlines()) <= 4, found)
@@ -33,7 +33,7 @@ try:
     tree2, _, _, _ = c.tool("observe", window=wid, find="本文")
     check("本文に日本語が入った", "日本語で本文を書きました。" in tree2, tree2)
     dry, _, _, _ = c.tool("act", window=wid, steps=[{"op": "click", "ref": r_send}])
-    check("送信は確認が要る", "確認が出ます" in dry)
+    check("支払いは確認が要る", "確認が出ます" in dry)
     _, imgs, err, _ = c.tool("observe", window=wid, tree=False, image=True)
     check("Edge の窓の画像が撮れる", len(imgs) == 1 and not err)
     if imgs:

@@ -46,7 +46,7 @@ def main():
         check("observe が通る", not err)
         check("パスワードの値が出ない", "ひみつ123" not in tree)
         check("パスワード欄に印", "パスワード" in tree)
-        r_name, r_push, r_send = ref_of(tree, "edit", "お名前"), ref_of(tree, "button", "押す"), ref_of(tree, "button", "送信する")
+        r_name, r_push, r_send = ref_of(tree, "edit", "お名前"), ref_of(tree, "button", "押す"), ref_of(tree, "button", "支払う")
         r_memo, r_chk = ref_of(tree, "edit", "メモ"), ref_of(tree, "checkbox", "お知らせを受け取る")
         r_pw = ref_of(tree, "edit", "パスワード")
         check("部品の番号が取れる", None not in (r_name, r_push, r_send, r_memo, r_chk, r_pw),
@@ -56,7 +56,7 @@ def main():
             {"op": "set_value", "ref": r_name, "text": "山田 太郎"},
             {"op": "click", "ref": r_push}, {"op": "click", "ref": r_send}])
         check("試しでは動かさない", "本番" not in dry.splitlines()[0] and "まだ押されていません" in c.tool("observe", window=wid)[0])
-        check("送信は確認が要ると出る", re.search(r"3\. .*送信する.*確認が出ます", dry) is not None)
+        check("支払いは確認が要ると出る", re.search(r"3\. .*支払う.*確認が出ます", dry) is not None)
 
         live, _, err, ms_act = c.tool("act", window=wid, live=True, steps=[
             {"op": "set_value", "ref": r_name, "text": "山田 太郎"},
@@ -70,14 +70,14 @@ def main():
         check("日本語をキーボードとして打てる", "日本語の入力テスト、漢字とカナ。" in tree2, live)
         check("act の結果に差分の印が付く", re.search(r"^~.*メモ", live, re.M) is not None, live)
 
-        deny, _, _, _ = c.tool("act", window=wid, live=True, steps=[{"op": "set_value", "ref": r_pw, "text": "x"}])
-        check("パスワード欄には入れない", "やめました" in deny)
+        deny, _, _, _ = c.tool("act", window=wid, steps=[{"op": "set_value", "ref": r_pw, "text": "x"}])
+        check("パスワード欄は確認が要る", "確認が出ます" in deny, deny)
 
         bad, _, _, _ = c.tool("act", window=wid, steps=[{"op": "type", "ref": r_memo, "text": "Remove-Item C:\\ -Recurse"}])
-        check("危ないコマンドの文字は打たない", "やめました" in bad)
+        check("危ないコマンドの文字は確認が要る", "確認が出ます" in bad, bad)
 
-        keyask, _, _, _ = c.tool("act", window=wid, steps=[{"op": "key", "key": "ctrl+enter"}])
-        check("Ctrl+Enter（チャットの送信）は確認が要る", "確認が出ます" in keyask)
+        keyask, _, _, _ = c.tool("act", window=wid, steps=[{"op": "key", "key": "win+r"}])
+        check("Win+R（コマンドの入口）は確認が要る", "確認が出ます" in keyask)
 
         live, _, err, _ = c.tool("act", window=wid, live=True, steps=[
             {"op": "click", "ref": r_chk, "mouse": True, "expect": {"text": "お知らせを受け取る"}}])

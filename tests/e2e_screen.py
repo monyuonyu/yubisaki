@@ -41,7 +41,7 @@ def main():
         tree, _, _, _ = c.tool("observe", window=wid, bounds=True, quiet=True)
         name_xy = phys_of(tree, "edit", "お名前")
         push_xy = phys_of(tree, "button", "押す")
-        send_xy = phys_of(tree, "button", "送信する")
+        send_xy = phys_of(tree, "button", "支払う")
         check("部品の画面の位置が取れる", None not in (name_xy, push_xy, send_xy), tree[:400])
         c.tool("act", window=wid, live=True, steps=[{"op": "focus", "ref": ref_of(tree, "edit", "お名前")}], quiet=True)
         time.sleep(0.3)
@@ -64,7 +64,7 @@ def main():
 
         dry, _, _, _ = c.tool("act", window="screen", steps=[
             {"op": "click", "x": to_img(send_xy)[0], "y": to_img(send_xy)[1]}])
-        check("座標で押しても、送信は確認が要ると出る", "送信する" in dry and "確認が出ます" in dry, dry)
+        check("座標で押しても、支払いは確認が要ると出る", "支払う" in dry and "確認が出ます" in dry, dry)
 
         # 本番の手は、押す点が本当に試験の窓のときだけ（2026-12-20、試験の窓が Chrome の後ろにあり、
         # ご本人の Chrome に文字を打ってクリックしてしまった）

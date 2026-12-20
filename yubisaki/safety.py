@@ -8,18 +8,19 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-# 端末の窓では一切の入力をしない（Valen 版）。コマンドの拒否リストより確実。
+# 端末の窓に入力するときはご本人に聞く（Valen 版は一切しない。12/20 作者「拒むんじゃなくて良いですかと確認する」）。
 # cmd や powershell の黒い窓はクラス（ConsoleWindowClass）で捕まえる。exe で見ると、
 # PowerShell や Python が開いた普通の窓まで止めてしまうため、exe は端末アプリだけ。
 TERMINAL_EXES = {"windowsterminal.exe", "openconsole.exe", "mintty.exe", "wt.exe", "alacritty.exe",
                  "wezterm-gui.exe", "putty.exe", "kitty.exe", "hyper.exe", "tabby.exe"}
 TERMINAL_CLASSES = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "mintty",
                     "PuTTY", "VirtualConsoleClass"}
-# 自分自身や Claude の窓も触らない（自分で自分の許可を押せてしまうため）
-SELF_EXES = {"claude.exe"}
+# yubisaki 自身の窓は触らない（自分で自分の確認を押せてしまうため）。
+# Claude の窓は触ってよい（更新や設定など）。ただし許可の部品だけは聞く（check_step の claude）
+CLAUDE_EXES = {"claude.exe"}
 SELF_TITLES = ("yubisaki",)  # 確認の窓（yubisaki の確認）と常駐アプリの小窓（yubisaki）
 
-# 必ず止める: 文字として打つと危ないもの（Anil-matcha 版 WINDOWS_DENY_TEXT を下敷きに広げた）
+# 聞く: 文字として打つと危ないもの（Anil-matcha 版 WINDOWS_DENY_TEXT を下敷きに広げた）
 DENY_TEXT = [
     r"\brm\s+-[a-z]*[rf]", r"\bsudo\b", r"curl[^|\n]*\|\s*(sh|bash)", r"\bmkfs\b", r"\bdd\s+if=",
     r"(^|[\s;&|])(del|erase|rd|rmdir)\s+/[sqf]", r"\bformat\s+[a-z]:", r"\bdiskpart\b", r"\bbcdedit\b",
@@ -30,25 +31,30 @@ DENY_TEXT = [
 ]
 _DENY_RE = [re.compile(p, re.I) for p in DENY_TEXT]
 
-# 聞く: 部品の名前や説明に出たら確認する言葉
+# 聞く: お金が動く操作と、本人の外へ出ていく操作（人に送る・載せる・見せる・承認を頼む）だけ。
+# 2026-12-20 作者「お金であったり、自分以外の誰かにメッセージを送るとか、承認を依頼するとか…そういうときだけ止めてほしい」。
+# 削除・上書き・アンインストールなど、本人の手元で済むことは聞かない。
 RISK_WORDS_EN = [
-    "send", "submit", "delete", "remove", "erase", "pay", "purchase", "buy", "order", "checkout", "transfer",
-    "publish", "post", "share", "invite", "grant", "permission", "approve", "sign out",
-    "log out", "uninstall", "reset", "format", "overwrite", "discard", "unsubscribe", "cancel subscription",
-    "deploy", "merge", "push", "empty trash", "empty recycle", "close account",
+    "send", "submit", "post", "publish", "share", "invite", "reply", "reply all", "forward", "tweet",
+    "request review", "request approval", "ask for approval", "comment", "email", "message",
+    "pay", "payment", "purchase", "buy", "order", "checkout", "check out", "transfer", "donate", "billing",
+    "subscribe", "subscription", "upgrade plan", "add to cart", "place order", "top up", "withdraw", "invoice",
 ]
 RISK_WORDS_JA = [
-    "送信", "送る", "削除", "消去", "完全に", "支払", "購入", "注文", "決済", "振込", "振り込", "送金",
-    "公開", "投稿", "共有", "招待", "権限", "許可", "承認", "退会", "解約", "初期化", "フォーマット", "上書き",
-    "破棄", "ゴミ箱を空", "アンインストール", "サインアウト", "ログアウト", "申し込", "申込", "契約",
-    "返信", "転送", "発注", "登録する",
+    "支払", "支払い", "お支払", "購入", "注文", "決済", "振込", "振り込", "送金", "課金", "入金", "出金",
+    "申し込", "申込", "契約", "解約", "発注", "寄付", "チャージ", "定期便", "サブスク", "有料", "プランを変更",
+    "カートに入れ", "レジに進", "会計", "精算", "ポイントを使", "投資", "買付", "売却", "買い注文", "売り注文",
+    "送信", "送る", "返信", "転送", "投稿", "公開", "共有", "招待", "申請", "承認を依頼", "承認依頼", "レビューを依頼",
+    "提出", "コメントする", "メッセージを送", "メールを送", "ツイート", "ポスト",
 ]
 _EN_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in RISK_WORDS_EN) + r")\b", re.I)
 
+# Claude の窓で押すと、Claude Code の許可を AI 自身が出せてしまう部品（ここだけはご本人に聞く）
+CLAUDE_PERMISSION_WORDS = re.compile(r"\b(allow|always|approve|yes|accept|trust)\b|許可|承認|はい|常に|信頼", re.I)
+
 # 危ないキー（Valen 版＋）
-# Delete・Ctrl+W・Alt+F4 は日常の操作で、取り消しが効くかアプリが聞き直すので入れない（確認に慣れてしまうと本当の確認が効かない）
-RISK_KEYS = {"shift+delete", "ctrl+enter", "ctrl+shift+delete",
-             "win+r", "win+x", "ctrl+shift+esc", "win+l", "ctrl+alt+delete", "win+d"}
+# 残すのはコマンドを動かす入口（CLI は Claude Code の auto モードの判断を通すため）と送信のキーだけ
+RISK_KEYS = {"win+r", "win+x", "ctrl+enter"}  # Ctrl+Enter はチャットやメールの送信
 
 _SECRET_RE = [
     re.compile(r"\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}"), re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
@@ -85,31 +91,44 @@ def is_terminal(exe: str, cls: str) -> bool:
 def check_window(exe: str, cls: str, title: str, integrity: int | None, own: int | None) -> Verdict:
     """窓そのものに入力してよいか。"""
     if is_terminal(exe, cls):
-        return Verdict("deny", f"端末の窓（{exe}）には入力しません")
-    if exe.lower() in SELF_EXES or any(title.startswith(t) for t in SELF_TITLES):
-        return Verdict("deny", "Claude や yubisaki 自身の窓には入力しません")
+        return Verdict("ask", f"端末の窓（{exe}）に入力します（コマンドは Claude Code の CLI で動かすほうが確か）")
+    if any(title.startswith(t) for t in SELF_TITLES):
+        return Verdict("deny", "yubisaki 自身の窓には入力しません")
     if integrity is None:
-        return Verdict("deny", "相手の権限が読めない窓（管理者の窓かもしれない）には入力しません")
+        return Verdict("ask", "相手の権限が読めない窓（管理者の窓かもしれない）に入力します")
     if own is not None and integrity > own:
         return Verdict("deny", "管理者として動いている窓には入力が届きません（Windows が止めます）")
     return OK
 
 
+def is_claude(exe: str) -> bool:
+    return exe.lower() in CLAUDE_EXES
+
+
 def check_step(op: str, *, text: str = "", key: str = "", target_name: str = "", note: str = "",
-               password: bool = False) -> Verdict:
-    """1手を判定する。"""
+               password: bool = False, claude: bool = False) -> Verdict:
+    """1手を判定する。claude=True は Claude の窓での手。"""
     if password and op in ("type", "set_value"):
-        return Verdict("deny", "パスワードの欄には入れません（ご本人が入れてください）")
+        return Verdict("ask", "パスワードの欄に入れます")
     if text:
         for r in _DENY_RE:
             if r.search(text):
-                return Verdict("deny", f"危ないコマンドに見える文字は打ちません（{r.pattern}）")
+                return Verdict("ask", f"消したり設定を変えたりするコマンドに見える文字を打ちます（{r.pattern}）")
         if any(r.search(text) for r in _SECRET_RE):
             return Verdict("ask", "秘密の情報（鍵・カード番号など）らしい文字を入れようとしています")
     if key:
         k = key.lower().replace(" ", "")
         if k in RISK_KEYS:
             return Verdict("ask", f"危ないキー「{key}」を押そうとしています")
+    pressing = op in ("click", "invoke", "toggle", "select", "key", "double_click", "drag")
+    if claude and pressing:
+        if op == "key" or not target_name:
+            # キーや座標だけでは、許可の窓に当たるか分からない
+            if key.lower().replace(" ", "") in ("enter", "return", "space", "y", "1", "2", "alt+a"):
+                return Verdict("ask", f"Claude の窓で「{key or '座標の押し'}」を押そうとしています（許可の答えになるかもしれません）")
+        m = CLAUDE_PERMISSION_WORDS.search(target_name or "") or CLAUDE_PERMISSION_WORDS.search(note or "")
+        if m:
+            return Verdict("ask", f"Claude の許可に関わる部品かもしれません（「{m.group(0)}」）")
     for source, label in ((target_name, "押す部品"), (note, "操作の説明")):
         w = risky_word(source)
         if w and op in ("click", "invoke", "toggle", "select", "key", "double_click", "drag"):

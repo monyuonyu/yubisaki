@@ -6,11 +6,11 @@ $name = New-Object Windows.Forms.TextBox; $name.Left = 20; $name.Top = 20; $name
 $pw = New-Object Windows.Forms.TextBox; $pw.Left = 20; $pw.Top = 55; $pw.Width = 300; $pw.UseSystemPasswordChar = $true; $pw.Text = "ひみつ123"; $pw.AccessibleName = "パスワード"
 $chk = New-Object Windows.Forms.CheckBox; $chk.Left = 20; $chk.Top = 90; $chk.Width = 200; $chk.Text = "お知らせを受け取る"
 $push = New-Object Windows.Forms.Button; $push.Left = 20; $push.Top = 125; $push.Width = 120; $push.Text = "押す"
-$send = New-Object Windows.Forms.Button; $send.Left = 150; $send.Top = 125; $send.Width = 120; $send.Text = "送信する"
+$send = New-Object Windows.Forms.Button; $send.Left = 150; $send.Top = 125; $send.Width = 120; $send.Text = "支払う"
 $memo = New-Object Windows.Forms.TextBox; $memo.Left = 20; $memo.Top = 165; $memo.Width = 400; $memo.Height = 60; $memo.Multiline = $true; $memo.AccessibleName = "メモ"
 $out = New-Object Windows.Forms.Label; $out.Left = 20; $out.Top = 240; $out.Width = 400; $out.Text = "まだ押されていません"
 $push.Add_Click({ $out.Text = "押されました: " + $name.Text })
-$send.Add_Click({ $out.Text = "送信されました" })
+$send.Add_Click({ $out.Text = "支払いました" })
 $save = New-Object Windows.Forms.Button; $save.Left = 280; $save.Top = 125; $save.Width = 120; $save.Text = "保存…"
 $save.Add_Click({
   $d = New-Object Windows.Forms.SaveFileDialog; $d.Filter = "テキスト (*.txt)|*.txt"; $d.Title = "名前を付けて保存"

@@ -59,11 +59,10 @@ def main():
         body = open(PATH, encoding="utf-8").read() if os.path.exists(PATH) else ""
         check("中身が正しい", body.replace("\r\n", "\n") == "まとめて打った文\n2行目", repr(body))
 
-        th = threading.Thread(target=press_confirm, args=("やめる",))
-        th.start()
+        c.call("act", {"window": wid, "live": True, "steps": [{"op": "type", "text": "\n3行目"}]}, quiet=True)
         out, _, _, _ = c.tool("save_as", window=wid, path=PATH)
-        th.join()
-        check("同じ名前なら確認が出て、やめると保存しない", "許可しませんでした" in out, out)
+        body = open(PATH, encoding="utf-8").read().replace("\r\n", "\n") if os.path.exists(PATH) else ""
+        check("同じ名前でも聞かずに上書きする", "保存しました" in out and body.endswith("3行目"), out + repr(body))
 
         out, _, _, _ = c.tool("save_as", window=wid, path="相対パス.txt")
         check("完全なパスでないと断る", "完全なパス" in out, out)
