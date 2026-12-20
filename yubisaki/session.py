@@ -164,17 +164,29 @@ class Session:
             prev = self.snapshots.get(info.hwnd)
             snap = uia.Snapshot(info.hwnd, self.registry).build()
             if prev is None and info.exe.lower() in LAZY_UIA_EXES:
-                # Chromium 系は最初の問い合わせを受けてからページの部品を作る（1回目 21 個→2回目 441 個）
-                for _ in range(4):
+                # Chromium 系は最初の問い合わせを受けてからページの部品を作る（1回目 21 個→後で 441 個）。
+                # ページ（document）の部品が出て、数が落ち着くまで最大 3 秒待つ
+                end = time.monotonic() + 3
+                while time.monotonic() < end:
+                    has_doc = any(n.kind == "document" for n in snap.nodes)
                     time.sleep(0.25)
                     again = uia.Snapshot(info.hwnd, self.registry).build()
-                    grew = len(again.nodes) > len(snap.nodes)
+                    settled = has_doc and len(again.nodes) == len(snap.nodes)
                     snap = again
-                    if not grew and len(snap.nodes) > 40:
+                    if settled:
                         break
+                if not any(n.kind == "document" for n in snap.nodes):
+                    # 窓がほかの窓に隠れていると、Chromium はページの部品を作らない（2026-12-20 に確認）。
+                    # 一度だけ前面に出して読み直す
+                    if w.bring_to_front(info.hwnd):
+                        time.sleep(1.0)
+                        snap = uia.Snapshot(info.hwnd, self.registry).build()
             self.snapshots[info.hwnd] = snap
             text = snap.render(prev, find=find, under=under, interactive=interactive)
             parts.append(text if text else "（UIA で読める部品がありません。image=true で画像を見てください）")
+            if info.exe.lower() in LAZY_UIA_EXES and not any(n.kind == "document" for n in snap.nodes):
+                parts.append("（ページの中身が読めていません。この窓がほかの窓に隠れていると、ブラウザはページの部品を作りません。"
+                             "ご本人に窓を前に出してもらうか、act で窓のどこかをクリックしてから observe し直してください）")
         pic = None
         if image:
             wd, ht, rgb, scale = w.capture_window(info.hwnd, max_edge)
@@ -416,6 +428,21 @@ class Session:
                     raise ToolError(f"{self.guard.interrupted()}ので止めました（{i} 字まで）")
                 w.send_unicode(text[i:i + TYPE_CHUNK])
                 time.sleep(0.015)
+            # キーボードの入力は相手が後から処理する。次の手が UIA だと先に効いてしまい、
+            # 最後の文字が別の部品へ行った（Edge で「。」が抜けた）。入るのを確かめてから進む
+            if node is not None and text:
+                tail = text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")[-4:]
+                end = time.monotonic() + 1.5
+                while time.monotonic() < end:
+                    try:
+                        v = node.el.GetCurrentPropertyValue(uia.P_VALUE)
+                    except Exception:
+                        break
+                    if isinstance(v, str) and tail in v.replace("\r\n", "\n").replace("\r", "\n"):
+                        return f"{len(text)} 字を打ちました（欄に入ったのを確かめました）"
+                    time.sleep(0.03)
+                return f"{len(text)} 字を打ちました（欄に入ったかは確かめられませんでした）"
+            time.sleep(0.1)
             return f"{len(text)} 字を打ちました"
         if op == "key":
             seq, bare = self._parse_key(step.get("key", ""))

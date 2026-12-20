@@ -6,6 +6,8 @@ from mcpclient import Client, check, ref_of, wait_window, results, HERE
 edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 prof = os.path.join(os.environ["LOCALAPPDATA"], "yubisaki-test-edge")
 subprocess.Popen([edge, "--user-data-dir=" + prof, "--no-first-run", "--no-default-browser-check", "--new-window",
+                  # 作者が別の窓を使っていて試験の窓が隠れても、ページを描き続けさせる
+                  "--disable-features=CalculateNativeWinOcclusion",
                   "file:///" + os.path.join(HERE, "試験", "page.html").replace("\\", "/")])
 c = Client()
 c.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "0"}})
