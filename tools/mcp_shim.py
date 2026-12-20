@@ -28,20 +28,18 @@ for line in sys.stdin:
     if "id" not in msg:  # 通知は yubisaki が何もしないので送らない（中継の接続とぶつかって次の返事が消えた）
         continue
     buf = b""
-    # 返事が空なら、読むだけの呼び出しに限って1回だけ送り直す（押す操作を2回しないように）
-    readonly = msg.get("method") != "tools/call" or (msg.get("params") or {}).get("name") in ("windows", "observe", "status")
-    for attempt in range(2 if readonly else 1):
+    # 中継は合言葉を受けたら ok を返す。ok の前に切れたら依頼は届いていないので、押す操作でもやり直してよい（12/20）
+    for attempt in range(5):
         with socket.create_connection(("127.0.0.1", 47110), timeout=300) as s:
-            s.sendall((token + "\n" + json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
-            while not buf.endswith(b"\n"):
-                chunk = s.recv(65536)
-                if not chunk:
-                    break
-                buf += chunk
-        if buf or not readonly:
-            break
-        log("空の返事。送り直します")
-        time.sleep(0.5)
+            f = s.makefile("rb")
+            s.sendall((token + "\n").encode("ascii"))
+            if f.readline().strip() != b"ok":
+                log("門前払い。やり直します")
+                time.sleep(0.3)
+                continue
+            s.sendall((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
+            buf = f.readline()
+        break
     if not buf:  # 返事が無いことを Claude Code に伝える
         buf = (json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "中継から返事がありませんでした（操作が実行されたかは不明。observe で確かめてください）"}}, ensure_ascii=False) + "\n").encode("utf-8")
     log("<", buf[:120])

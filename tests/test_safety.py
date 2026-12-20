@@ -67,6 +67,28 @@ def test_keys():
         assert lv(check("key", key=k)) == "ok", k
 
 
+def test_key_spellings():
+    # 書き方を変えても同じキー（12/20 のレビューで "ctrl+return" などが素通りしていた）
+    for k in ["ctrl+return", "control+enter", "Enter+Ctrl", "CTRL + ENTER", "alt+s", "S+Alt", "windows+r", "lwin+x"]:
+        assert lv(check("key", key=k)) == "ask", k
+    for k in ["control+s", "return", "escape", "alt+tab"]:
+        assert lv(check("key", key=k)) == "ok", k
+
+
+def test_enter_in_chat():
+    assert lv(check("key", key="enter", exe="slack.exe")) == "ask"
+    assert lv(check("key", key="return", exe="ms-teams.exe")) == "ask"
+    assert lv(check("key", key="enter", focus="メッセージを入力")) == "ask"
+    assert lv(check("key", key="enter", focus="Reply to thread")) == "ask"
+    assert lv(check("key", key="enter", exe="notepad.exe", focus="テキスト エディター")) == "ok"
+    assert lv(check("key", key="tab", exe="slack.exe")) == "ok"
+
+
+def test_shopping_and_sharing_words():
+    for name in ["今すぐ買う", "シェア", "応募する", "購読する", "承認する", "コメント"]:
+        assert lv(check("click", target_name=name)) == "ask", name
+
+
 def test_everyday_buttons():
     for name in ["確定", "適用", "OK", "保存", "変更を保存", "Confirm", "Replace"]:
         assert lv(check("click", target_name=name)) == "ok", name

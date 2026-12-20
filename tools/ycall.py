@@ -6,15 +6,30 @@ here = os.path.dirname(os.path.abspath(__file__))
 token = open(os.path.join(here, "win", "relay.token")).read().strip()
 name = sys.argv[1]
 args = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}
-s = socket.create_connection(("127.0.0.1", 47110))
-f = s.makefile("rw", encoding="utf-8")
-f.write(token + "\n")
-if name == "STOP":
-    f.write(json.dumps({"stop": True}) + "\n"); f.flush(); sys.exit(0)
+def call():
+    """依頼を1回送って返事の行を返す。中継の ok を受ける前に切れたら None（依頼は届いていない）"""
+    s = socket.create_connection(("127.0.0.1", 47110))
+    f = s.makefile("rw", encoding="utf-8")
+    f.write(token + "\n"); f.flush()
+    if f.readline().strip() != "ok":
+        return None
+    if name == "STOP":
+        f.write(json.dumps({"stop": True}) + "\n"); f.flush(); sys.exit(0)
+    f.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}, ensure_ascii=False) + "\n")
+    f.flush()
+    return f.readline()
+
+
 t0 = time.perf_counter()
-f.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}, ensure_ascii=False) + "\n")
-f.flush()
-r = json.loads(f.readline())["result"]
+# トンネルで門前払いされることがある（12/20、60回に2回）。ok の前なら依頼は届いていないので、どの道具でもやり直してよい
+for attempt in range(5):
+    line = call()
+    if line is not None:
+        break
+    time.sleep(0.3)
+if not line or not line.strip():
+    sys.exit(f"返事がありませんでした（{name} が実行されたかは不明。画面を確かめてください）")
+r = json.loads(line)["result"]
 ms = (time.perf_counter() - t0) * 1000
 for c in r["content"]:
     if c["type"] == "text":

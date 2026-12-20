@@ -323,8 +323,10 @@ class Session:
                 if v.level == "deny":
                     report.append(f"{head} → やめました: {v.reason}")
                     break
+                focus = uia.focus_editable()[1] if op == "key" and safety.normal_key(st.get("key", "")) == "enter" else ""
                 verdict = safety.check_step(op, text=st.get("text", ""), key=st.get("key", ""), target_name=name,
-                                            note=step.get("note", "") or note, claude=safety.is_claude(info.exe))
+                                            note=step.get("note", "") or note, claude=safety.is_claude(info.exe),
+                                            exe=info.exe, focus=focus)
                 if v.level == "ask" and verdict.level == "ok":
                     verdict = v
                 if verdict.level == "deny":
@@ -462,10 +464,21 @@ class Session:
             for n, step in enumerate(steps, 1):
                 op = step.get("op", "")
                 node = self._node(snap, step) if "ref" in step else None
+                target = node.name if node else ""
+                if node is None and "x" in step and "y" in step and op in ("click", "double_click", "right_click"):
+                    # 座標で押すときも、そこにある部品の名前で判定する（レビュー 12/20: 「送信」を座標で押すと聞かれなかった）
+                    try:
+                        target = uia.name_at(*self._point(info, step, None))[0]
+                    except ToolError:
+                        pass
+                focus = ""
+                if op == "key" and safety.normal_key(step.get("key", "")) == "enter":
+                    focus = uia.focus_editable()[1]  # 送る欄（メッセージ・返信など）での Enter は聞く
                 verdict = safety.check_step(
                     op, text=step.get("text", ""), key=step.get("key", ""),
-                    target_name=(node.name if node else ""), note=step.get("note", "") or note,
-                    password=bool(node and node.password), claude=safety.is_claude(info.exe))
+                    target_name=target, note=step.get("note", "") or note,
+                    password=bool(node and node.password), claude=safety.is_claude(info.exe),
+                    exe=info.exe, focus=focus)
                 head = f"{n}. {self._describe(step, node)}"
                 if verdict.level == "deny":
                     report.append(f"{head} → やめました: {verdict.reason}")
@@ -910,7 +923,14 @@ class Session:
                     return head + f"\n（部品を読めませんでした: {e}）"
         before = {i.hwnd for i in w.list_windows()}
         self.last_opened = None
-        os.startfile(target)
+        try:
+            os.startfile(target)
+        except OSError as e:
+            # 4550/4551 はスマート アプリ コントロール（や WDAC）が止めたとき。中身の errno 22 だけでは分からなかった（12/20）
+            if getattr(e, "winerror", None) in (4550, 4551, 1260):
+                raise ToolError(f"「{name}」は Windows のアプリ制御（スマート アプリ コントロールなど）に止められました。"
+                                "署名のないプログラムは、この設定のままでは起動できません") from e
+            raise
         self.log("open_app", name=name, target=os.path.basename(target) if not target.startswith("shell:") else target)
         # 起動直後の仮の窓（スプラッシュ）が本物と入れ替わることがある（電卓など）ので、
         # 新しい窓の顔ぶれが 0.6 秒変わらなくなってから返す

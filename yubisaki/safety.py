@@ -48,6 +48,8 @@ RISK_WORDS_JA = [
     "予約する", "予約を確定", "予約確定", "予約を完了", "予約に進", "この内容で予約", "購入手続", "チケットを購入", "席を確保",
     "送信", "送る", "返信", "転送", "投稿", "公開", "共有", "招待", "申請", "承認を依頼", "承認依頼", "レビューを依頼",
     "提出", "コメントする", "メッセージを送", "メールを送", "ツイート", "ポスト",
+    # レビュー 2026-12-20 で抜けていた言葉（「今すぐ買う」「シェア」「応募」などが確認なしで通った）
+    "買う", "シェア", "応募", "購読", "書き込む", "承認する", "コメント",
 ]
 _EN_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in RISK_WORDS_EN) + r")\b", re.I)
 
@@ -56,7 +58,26 @@ CLAUDE_PERMISSION_WORDS = re.compile(r"\b(allow|always|approve|yes|accept|trust)
 
 # 危ないキー（Valen 版＋）
 # 残すのはコマンドを動かす入口（CLI は Claude Code の auto モードの判断を通すため）と送信のキーだけ
-RISK_KEYS = {"win+r", "win+x", "ctrl+enter"}  # Ctrl+Enter はチャットやメールの送信
+RISK_KEYS = {"win+r", "win+x", "ctrl+enter", "alt+s"}  # Ctrl+Enter はチャットやメールの送信、Alt+S は Outlook の送信
+
+# Enter で人へ送ってしまうアプリ（Slack・Teams・LINE・Discord など）と、送る欄らしい名前。
+# Enter は普段は聞かないが、ここでは聞く（レビュー 2026-12-20: 打って Enter で確認なしに送れた）
+CHAT_EXES = {"slack.exe", "ms-teams.exe", "teams.exe", "line.exe", "discord.exe", "whatsapp.exe", "telegram.exe",
+             "signal.exe", "chatwork.exe", "lineworks.exe", "zoom.exe", "skype.exe"}
+CHAT_FIELD = re.compile(r"メッセージ|返信|チャット|コメント|投稿|つぶやき|\b(message|reply|chat|comment|post|tweet)", re.I)
+
+_KEY_ALIAS = {"control": "ctrl", "return": "enter", "escape": "esc", "windows": "win", "lwin": "win", "rwin": "win",
+              "super": "win", "meta": "win", "option": "alt", "menu": "alt", "del": "delete"}
+_MODS = ("ctrl", "alt", "shift", "win")
+
+
+def normal_key(key: str) -> str:
+    """キーの組み合わせを1つの書き方に（"Enter+Control" も "ctrl + return" も "ctrl+enter"）。
+    書き方を変えるだけで危ないキーの判定をすり抜けていた（レビュー 2026-12-20）"""
+    parts = [_KEY_ALIAS.get(p, p) for p in key.lower().replace(" ", "").split("+") if p]
+    mods = [m for m in _MODS if m in parts]
+    rest = [p for p in parts if p not in _MODS]
+    return "+".join(mods + rest)
 
 _SECRET_RE = [
     re.compile(r"\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}"), re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
@@ -122,8 +143,8 @@ def is_claude(exe: str) -> bool:
 
 
 def check_step(op: str, *, text: str = "", key: str = "", target_name: str = "", note: str = "",
-               password: bool = False, claude: bool = False) -> Verdict:
-    """1手を判定する。claude=True は Claude の窓での手。"""
+               password: bool = False, claude: bool = False, exe: str = "", focus: str = "") -> Verdict:
+    """1手を判定する。claude=True は Claude の窓での手。exe は窓のプログラム、focus はキーの焦点の部品の名前"""
     if password and op in ("type", "set_value"):
         return Verdict("ask", "パスワードの欄に入れます")
     if text:
@@ -133,14 +154,16 @@ def check_step(op: str, *, text: str = "", key: str = "", target_name: str = "",
         if any(r.search(text) for r in _SECRET_RE):
             return Verdict("ask", "秘密の情報（鍵・カード番号など）らしい文字を入れようとしています")
     if key:
-        k = key.lower().replace(" ", "")
+        k = normal_key(key)
         if k in RISK_KEYS:
             return Verdict("ask", f"危ないキー「{key}」を押そうとしています")
+        if k == "enter" and op == "key" and ((exe or "").lower() in CHAT_EXES or CHAT_FIELD.search(focus or "")):
+            return Verdict("ask", f"Enter で送信になるかもしれません（{focus or exe}）")
     pressing = op in ("click", "invoke", "toggle", "select", "key", "double_click", "drag")
     if claude and pressing:
         if op == "key" or not target_name:
             # キーや座標だけでは、許可の窓に当たるか分からない
-            if key.lower().replace(" ", "") in ("enter", "return", "space", "y", "1", "2", "alt+a"):
+            if normal_key(key) in ("enter", "space", "y", "1", "2", "alt+a"):
                 return Verdict("ask", f"Claude の窓で「{key or '座標の押し'}」を押そうとしています（許可の答えになるかもしれません）")
         m = CLAUDE_PERMISSION_WORDS.search(target_name or "") or CLAUDE_PERMISSION_WORDS.search(note or "")
         if m:

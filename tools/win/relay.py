@@ -39,6 +39,10 @@ while running:
             if rf.readline().strip() != token:
                 log("合言葉が違う")
                 continue
+            # 受けたことを先に返す。呼び手はこれを見てから依頼を送るので、ok が無ければ依頼は届いていない
+            # （トンネルで門前払いされた接続を、押す操作でも安全にやり直せる。12/20）
+            wf.write("ok\n")
+            wf.flush()
             line = rf.readline()
         except (socket.timeout, OSError) as e:
             log("読めない", repr(e))
@@ -59,6 +63,12 @@ while running:
             try:
                 wf.write(reply)
                 wf.flush()
+                # 書いてすぐ閉じると、ssh のトンネル越しに返事が届かないことがあった（12/20、40回に2回）。
+                # 送る側だけ閉じて、相手が読み終えて閉じる（EOF）のを最長5秒待ってから片付ける
+                conn.shutdown(socket.SHUT_WR)
+                conn.settimeout(5)
+                while conn.recv(4096):
+                    pass
             except OSError as e:
                 log("返せない", repr(e))
 srv.stdin.close()
