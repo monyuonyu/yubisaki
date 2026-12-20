@@ -1,0 +1,22 @@
+yubisaki
+Copyright 2026 shota
+
+このソフトウェアは Apache License 2.0 で配布します（LICENSE）。
+
+設計の考え方を、次のプロジェクトから学びました。コードは写していません（2026-12-19 時点の版を読みました）。
+
+- openSkydive (ThinkFlowLab) — Apache License 2.0
+  https://github.com/ThinkFlowLab/openSkydive
+  番号付きの部品の木と差分の印、まとめて実行と手ごとの確かめ、UIA で背景から操作する考え方、
+  部品の表示名を使った危険の判定。
+
+- Open Skydive (Valen Team) — Apache License 2.0
+  https://github.com/Valen-Team/open-skydive
+  入力の見張り（窓の同一性・前面の確かめ直し・修飾キーの確かめ）、安全の床（端末の窓に入力しない、危ないキー）、
+  試しを既定にすること、手数の上限。
+
+- open-skydive (Anil-matcha) — MIT License
+  https://github.com/Anil-matcha/open-skydive
+  Copyright (c) 2026 Freefall contributors (original work, https://github.com/walidboulanouar/freefall)
+  自分の入力に印を付けてフックで人の入力を見分けること、パスワードの欄の扱い、
+  アプリの起動を許可リストに限ること、Windows の危ないコマンドの一覧（下敷きにして広げた）。
