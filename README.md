@@ -45,7 +45,7 @@ Claude Code に、Windows の画面を操作させる道具です。頭は Claud
 
 要るものは、Windows 11 と、ログイン済みの [Claude Code](https://claude.com/claude-code) です。Python は同梱しているので入れなくてかまいません。
 
-1. [Releases](https://github.com/monyuonyu/yubisaki/releases) から `yubisaki-<版>-windows-x64.zip` を落とし、展開します。
+1. [最新のリリース](https://github.com/monyuonyu/yubisaki/releases/latest) から `yubisaki-<版>-windows-x64.zip` を落とし、展開します。
 2. 展開したフォルダで PowerShell を開き、次を実行します。
 
 ```powershell
