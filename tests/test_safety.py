@@ -27,9 +27,19 @@ def test_ordinary_text_ok():
 
 
 def test_risky_buttons_ask_ja_en():
-    for name in ["送信する", "購入手続きへ", "注文を確定する", "Send", "Reply", "Share", "招待する",
+    for name in ["送信する", "購入する", "注文を確定する", "購入を確定する", "予約を確定する", "お支払いへ進んで確定", "Send", "Reply", "Share", "招待する",
                  "Pay now", "公開", "支払う", "振込を実行", "承認を依頼", "投稿する", "Subscribe",
                  "予約する", "この内容で予約する", "Book now", "チケットを購入する"]:
+        assert lv(check("click", target_name=name)) == "ask", name
+
+
+def test_proceed_to_money_ok():
+    """お金・予約へ進むだけのボタンは聞かない（お金が動くのは確定のとき）。"""
+    for name in ["ログインせずに購入する", "購入手続きへ", "購入手続きへ進む", "予約に進む", "予約へ進む",
+                 "カートに入れる", "レジに進む", "Add to cart", "Continue to checkout", "チケット購入（座席を選ぶ）",
+                 "空室を見る", "プランの詳細"]:
+        assert lv(check("click", target_name=name)) == "ok", name
+    for name in ["送信に進む", "Send and continue"]:  # 外へ出ていく言葉は進むでも聞く
         assert lv(check("click", target_name=name)) == "ask", name
 
 

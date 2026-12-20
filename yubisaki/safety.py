@@ -38,13 +38,13 @@ RISK_WORDS_EN = [
     "send", "submit", "post", "publish", "share", "invite", "reply", "reply all", "forward", "tweet",
     "request review", "request approval", "ask for approval", "comment", "email", "message",
     "pay", "payment", "purchase", "buy", "order", "checkout", "check out", "transfer", "donate", "billing",
-    "subscribe", "subscription", "upgrade plan", "add to cart", "place order", "top up", "withdraw", "invoice",
+    "subscribe", "subscription", "upgrade plan", "place order", "top up", "withdraw", "invoice",
     "book now", "reserve", "reservation", "confirm booking", "complete booking", "buy tickets",
 ]
 RISK_WORDS_JA = [
     "支払", "支払い", "お支払", "購入", "注文", "決済", "振込", "振り込", "送金", "課金", "入金", "出金",
     "申し込", "申込", "契約", "解約", "発注", "寄付", "チャージ", "定期便", "サブスク", "有料", "プランを変更",
-    "カートに入れ", "レジに進", "会計", "精算", "ポイントを使", "投資", "買付", "売却", "買い注文", "売り注文",
+    "会計", "精算", "ポイントを使", "投資", "買付", "売却", "買い注文", "売り注文",
     "予約する", "予約を確定", "予約確定", "予約を完了", "予約に進", "この内容で予約", "購入手続", "チケットを購入", "席を確保",
     "送信", "送る", "返信", "転送", "投稿", "公開", "共有", "招待", "申請", "承認を依頼", "承認依頼", "レビューを依頼",
     "提出", "コメントする", "メッセージを送", "メールを送", "ツイート", "ポスト",
@@ -74,16 +74,27 @@ class Verdict:
 OK = Verdict("ok")
 
 
+# お金・予約の言葉でも、次の画面へ進むだけのボタンは聞かない（お金が動くのは確定のとき）。
+# 2026-12-20: TOHOシネマズの「ログインせずに購入する」（座席を選ぶ画面へ進むだけ）で確認が出て止まった。
+# カートに入れる・レジに進むも、お金は動かないので聞かない。確定・支払いの言葉があれば聞く
+_PROCEED_RE = re.compile(r"進む|進み|へ進|に進|手続きへ|手続きに|ログインせず|ゲスト|会員登録しない|会員登録せず|"
+                         r"席を選|日時を選|枚数を選|空室|空席|詳細|を見る|"
+                         r"\b(continue|proceed|next|guest|select seats?|see details|view)\b", re.I)
+_COMMIT_RE = re.compile(r"確定|完了|この内容で|支払う|決済する|注文する|申し込む|"
+                        r"\b(pay|place order|confirm|complete|submit)\b", re.I)
+_OUTWARD_WORDS = set(RISK_WORDS_JA[RISK_WORDS_JA.index("送信"):]) | {
+    "send", "submit", "post", "publish", "share", "invite", "reply", "reply all", "forward", "tweet",
+    "request review", "request approval", "ask for approval", "comment", "email", "message"}
+
+
 def risky_word(text: str) -> str | None:
     if not text:
         return None
     m = _EN_RE.search(text)
-    if m:
-        return m.group(1)
-    for w in RISK_WORDS_JA:
-        if w in text:
-            return w
-    return None
+    hit = m.group(1) if m else next((w for w in RISK_WORDS_JA if w in text), None)
+    if hit and hit.lower() not in _OUTWARD_WORDS and _PROCEED_RE.search(text) and not _COMMIT_RE.search(text):
+        return None  # お金・予約へ「進む」だけ
+    return hit
 
 
 def is_terminal(exe: str, cls: str) -> bool:
