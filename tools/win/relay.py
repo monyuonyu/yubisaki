@@ -63,12 +63,13 @@ while running:
             try:
                 wf.write(reply)
                 wf.flush()
-                # 書いてすぐ閉じると、ssh のトンネル越しに返事が届かないことがあった（12/20、40回に2回）。
-                # 送る側だけ閉じて、相手が読み終えて閉じる（EOF）のを最長5秒待ってから片付ける
-                conn.shutdown(socket.SHUT_WR)
-                conn.settimeout(5)
-                while conn.recv(4096):
-                    pass
+                # 呼び手が読み終えて done を返すまで閉じない。書いてすぐ閉じると小さな返事でも届かないことがあり
+                # （12/20、40回に2回）、送る側だけ閉じて待つ形でも、画像入りの大きな返事は ssh のトンネルの中で
+                # 途中で切れた（12/21、179163 字のうち 2923 字で切れた）。done を待つ呼び手でないときは時間切れで片付ける
+                conn.settimeout(60)
+                ack = rf.readline()
+                if ack.strip() != "done":
+                    log("done が来ない", repr(ack[:40]))
             except OSError as e:
                 log("返せない", repr(e))
 srv.stdin.close()

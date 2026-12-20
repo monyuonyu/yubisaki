@@ -17,7 +17,10 @@ def call():
         f.write(json.dumps({"stop": True}) + "\n"); f.flush(); sys.exit(0)
     f.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}, ensure_ascii=False) + "\n")
     f.flush()
-    return f.readline()
+    line = f.readline()
+    if line.endswith("\n"):
+        f.write("done\n"); f.flush()  # 読み終えた。中継はこれを待ってから閉じる
+    return line
 
 
 t0 = time.perf_counter()
@@ -29,6 +32,8 @@ for attempt in range(5):
     time.sleep(0.3)
 if not line or not line.strip():
     sys.exit(f"返事がありませんでした（{name} が実行されたかは不明。画面を確かめてください）")
+if not line.endswith("\n"):
+    sys.exit(f"返事が途中で切れました（{len(line)} 字。{name} は実行されたかもしれません。画面を確かめてください）")
 r = json.loads(line)["result"]
 ms = (time.perf_counter() - t0) * 1000
 for c in r["content"]:
@@ -36,7 +41,7 @@ for c in r["content"]:
         print(c["text"])
     else:
         os.makedirs(os.path.join(here, "..", "out"), exist_ok=True)
-        p = os.path.abspath(os.path.join(here, "..", "out", f"ycall-{int(time.time())}.png"))
+        p = os.path.abspath(os.path.join(here, "..", "out", f"ycall-{time.time_ns()}.png"))
         open(p, "wb").write(base64.b64decode(c["data"]))
         print("画像:", p)
 print(f"[{'失敗 ' if r.get('isError') else ''}{ms:.0f}ms]")

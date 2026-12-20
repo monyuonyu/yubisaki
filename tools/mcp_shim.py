@@ -39,6 +39,11 @@ for line in sys.stdin:
                 continue
             s.sendall((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
             buf = f.readline()
+            if buf.endswith(b"\n"):
+                s.sendall(b"done\n")  # 読み終えた。中継はこれを待ってから閉じる（12/21、画像入りの返事が途中で切れた）
+            else:
+                log("返事が途中で切れた", len(buf))
+                buf = b""
         break
     if not buf:  # 返事が無いことを Claude Code に伝える
         buf = (json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "中継から返事がありませんでした（操作が実行されたかは不明。observe で確かめてください）"}}, ensure_ascii=False) + "\n").encode("utf-8")
