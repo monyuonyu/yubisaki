@@ -75,6 +75,7 @@ SYSTEM_PROMPT = (
     "act は live=true で進めてかまいません（安全の判定と確認の窓は本番でも働きます）。"
     "画面は、全体を見る（observe の window=\"screen\"）か窓ごとに部品を読むかを、依頼と状況に合わせて選んでください。"
     "頼まれていない窓や、関係のないタブ・ファイルには触れないでください。"
+    "ブラウザは、開いている窓を使います（open_app がそうします）。新しいページは Ctrl+T の新しいタブで開き、窓を増やさないでください。"
     "ブラウザのページでは、文字のキーがショートカットとして働きます（Gmail の o・s など）。欄を開く操作（作成・返信など）と、"
     "そこへ打つ手を1回の act に続けて並べず、撮り直して欄が開いたのを確かめてから、欄を指して打ってください。"
     "ご本人が同時に画面を使っていても、頼まれた作業を優先してください。窓は遠慮なく前面に出してかまいません。"
@@ -590,6 +591,11 @@ class App:
         tk.Label(head, text="YUBISAKI", font=f(11, "bold"), bg=C["bg"], fg=C["ink"]).pack(side="left", padx=(self.px(6), 0))
         self.status = tk.Label(head, text="", font=f(9), bg=C["bg"], fg=C["sub"], anchor="w")
         self.status.pack(side="left", fill="x", expand=True, padx=(self.px(8), 0))
+        # 上の行（ボタン以外）をつかんでドラッグすると小窓を動かせる。動かした場所は覚えておく
+        for wdg in (head, self.dot, self.status) + tuple(c for c in head.winfo_children() if isinstance(c, tk.Label)):
+            wdg.bind("<ButtonPress-1>", self._drag_start)
+            wdg.bind("<B1-Motion>", self._drag_move)
+            wdg.configure(cursor="fleur")
         self._icon_button(head, "×", self.hide, "閉じる（Esc）").pack(side="right")
         self._icon_button(head, "＋", self.new_chat, "新しい会話").pack(side="right", padx=(0, self.px(2)))
 
@@ -627,9 +633,21 @@ class App:
         foot.pack(fill="x", padx=self.px(12), pady=(self.px(10), self.px(4)))
         self.field = tk.Canvas(foot, height=self.px(40), bg=C["bg"], highlightthickness=0)
         self.field.pack(fill="x")
-        self.entry = tk.Entry(self.field, font=f(11), relief="flat", bd=0, bg=C["field"], fg=C["ink"],
-                              insertbackground=C["ink"], highlightthickness=0)
-        self.entry_win = self.field.create_window(self.px(14), self.px(20), anchor="w", window=self.entry)
+        # 入力欄は Windows 本来の EDIT にする（tk.Entry は UIA で文字の欄に見えず、
+        # Claude の「どこでも音声入力」に弾かれた）。作れなければ tk.Entry に戻す
+        self.native_entry = False
+        try:
+            from yubisaki.winedit import NativeEntry
+            holder = tk.Frame(self.field, bg=C["field"], height=self.px(24), highlightthickness=0, bd=0)
+            self.entry_win = self.field.create_window(self.px(14), self.px(20), anchor="w", window=holder,
+                                                      height=self.px(24))
+            self.entry = NativeEntry(holder, font_name=self.FONT, font_px=self.px(15), bg=C["field"], fg=C["ink"])
+            self.native_entry = True
+        except Exception as e:  # noqa: BLE001
+            log(f"本来の入力欄を作れなかったので tk の欄にします: {e}")
+            self.entry = tk.Entry(self.field, font=f(11), relief="flat", bd=0, bg=C["field"], fg=C["ink"],
+                                  insertbackground=C["ink"], highlightthickness=0)
+            self.entry_win = self.field.create_window(self.px(14), self.px(20), anchor="w", window=self.entry)
         self.entry.bind("<Return>", lambda e: self.submit())
         self.entry.bind("<FocusIn>", lambda e: self._placeholder(False))
         self.entry.bind("<FocusOut>", lambda e: self._placeholder(True))
@@ -702,8 +720,13 @@ class App:
     def _placeholder(self, on: bool) -> None:
         """入力欄が空のときに薄い案内を出す。"""
         e = self.entry
-        if on and not e.get() and self.panel.focus_get() is not e:
-            e.insert(0, "作業中も追加で頼めます（Enter）" if self.state == "busy" else "やってほしいことを入力（Enter で送る）")
+        hint = "作業中も追加で頼めます（Enter）" if self.state == "busy" else "やってほしいことを入力（Enter で送る）"
+        if self.native_entry and e.set_cue(hint):  # Windows の部品の案内（欄の中身は空のまま）
+            self.placeholder_on = False
+            return
+        focused = e.has_focus() if self.native_entry else self.panel.focus_get() is e
+        if on and not e.get() and not focused:
+            e.insert(0, hint)
             e.configure(fg=self.C["faint"])
             self.placeholder_on = True
         elif not on and self.placeholder_on:
@@ -744,7 +767,20 @@ class App:
         r = wt.RECT()
         user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)  # SPI_GETWORKAREA（物理 px）
         wd, ht = self.px(self.W), self.px(height)
-        self.panel.geometry(f"{wd}x{ht}+{r.right - wd - self.px(12)}+{r.bottom - ht - self.px(12)}")
+        if getattr(self, "moved_xy", None):  # ご本人が動かした場所（画面の外に出ないように）
+            x = min(max(self.moved_xy[0], r.left), r.right - wd)
+            y = min(max(self.moved_xy[1], r.top), r.bottom - ht)
+        else:
+            x, y = r.right - wd - self.px(12), r.bottom - ht - self.px(12)
+        self.panel.geometry(f"{wd}x{ht}+{x}+{y}")
+
+    def _drag_start(self, e) -> None:
+        self._drag_off = (e.x_root - self.panel.winfo_x(), e.y_root - self.panel.winfo_y())
+
+    def _drag_move(self, e) -> None:
+        x, y = e.x_root - self._drag_off[0], e.y_root - self._drag_off[1]
+        self.panel.geometry(f"+{x}+{y}")
+        self.moved_xy = (x, y)
 
     def _panel_hwnd(self) -> int:
         return int(self.panel.wm_frame(), 16)
