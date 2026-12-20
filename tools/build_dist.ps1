@@ -83,7 +83,17 @@ if ($chk -notlike "ok*") { throw "同梱の Python で読み込めません" }
 
 $zip = Join-Path $Out "$name.zip"
 if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+# Compress-Archive（PowerShell 5.1）は区切りを「\」で書くので、zip の決まりどおり「/」で自分で書く
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$za = [System.IO.Compression.ZipFile]::Open($zip, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+  $base = (Split-Path $stage -Parent).TrimEnd("\") + "\"
+  foreach ($f in Get-ChildItem $stage -Recurse -File) {
+    $entry = $f.FullName.Substring($base.Length).Replace("\", "/")
+    [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, $f.FullName, $entry,
+      [System.IO.Compression.CompressionLevel]::Optimal)
+  }
+} finally { $za.Dispose() }
 $h = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 Set-Content -Encoding ascii "$zip.sha256" "$h  $name.zip"
 Write-Host ("できました: {0}（{1:N1} MB）sha256 {2}" -f $zip, ((Get-Item $zip).Length / 1MB), $h)
