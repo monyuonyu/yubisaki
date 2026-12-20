@@ -10,7 +10,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import beacon, confirm, png, safety, uia
+from . import beacon, confirm, png, progress, safety, uia
 from . import winapi as w
 from .guard import Guard
 
@@ -779,18 +779,27 @@ class Session:
         seq = [(v, False) for v in vks] + [(v, True) for v in reversed(vks)]
         return seq, bare
 
+    @staticmethod
+    def _progress(snap) -> float | None:
+        return progress.read(snap.nodes)
+
     def _wait_expect(self, hwnd, exp: dict) -> tuple[bool, str]:
         """文字が出る（消える）まで、yubisaki の中で待つ。長い待ち（ダウンロードなど）もモデルを起こさない。
-        最長 15 分。待っているあいだも Esc 2回で止まる。"""
+        最長 15 分。待っているあいだも Esc 2回で止まる。
+        見に行く間隔は自分で決める: 進み具合が読めれば、速さから残りを見積もって残りの4割ほど後に見る。
+        読めなければ、だんだん間を空ける（0.1 秒 → 最長 15 秒）。"""
         want, gone = exp.get("text"), exp.get("gone")
         limit = min(max(int(exp.get("timeout_ms", 2000)), 0), 900_000) / 1000
         t0 = time.monotonic()
         end = t0 + limit
-        last_say = 0.0
+        last_say, gap = -99.0, 0.1
+        hist: list[tuple[float, float]] = []  # (時刻, 進み具合)
+        eta = None
         while True:
             snap = uia.Snapshot(hwnd, self.registry).build()
             ok = (not want or snap.text_contains(want)) and (not gone or not snap.text_contains(gone))
-            took = time.monotonic() - t0
+            now = time.monotonic()
+            took = now - t0
             if ok:
                 return True, "期待どおり" + (f"「{want}」が出ました" if want else f"「{gone}」が消えました") + \
                     (f"（{int(took)} 秒待ちました）" if took >= 3 else "")
@@ -799,14 +808,34 @@ class Session:
                 return False, f"{why}ので、待つのをやめました"
             if not w.user32.IsWindow(hwnd):
                 return False, "待っているあいだに窓が閉じました"
-            if time.monotonic() > end:
+            frac = self._progress(snap)
+            if frac is not None:
+                hist.append((now, frac))
+                hist = [h for h in hist if now - h[0] <= 60] or hist[-1:]
+                if len(hist) >= 2 and hist[-1][1] > hist[0][1]:
+                    rate = (hist[-1][1] - hist[0][1]) / (hist[-1][0] - hist[0][0])
+                    eta = (1 - frac) / rate
+                    gap = min(max(eta * 0.4, 0.5), 30)
+                else:
+                    gap = min(max(gap * 1.5, 1.0), 10)
+            else:
+                gap = 0.1 if took < 5 else min(max(gap * 1.5, 1.0), 15)
+            if now > end:
+                left = f"。残りは約 {self._mmss(eta)} の見込み" if eta else ""
+                pct = f"（今 {frac * 100:.0f}%）" if frac is not None else ""
                 return False, "期待と違います: " + (f"「{want}」が出ません" if want else f"「{gone}」が消えません") + \
-                    f"（{int(took)} 秒待ちました）"
+                    f"（{int(took)} 秒待ちました{pct}{left}）"
             if took - last_say >= 5:
                 last_say = took
-                beacon.say(f"待っています {int(took) // 60}:{int(took) % 60:02d}（「{want or gone}」が{'出る' if want else '消える'}まで）")
-            # 初めの数秒は細かく、長くなったら1秒おきに見る（大きな画面の木を読み続けない）
-            time.sleep(0.1 if took < 5 else 1.0)
+                info = f" ・ {frac * 100:.0f}%" if frac is not None else ""
+                info += f"（あと約 {self._mmss(eta)}）" if eta else ""
+                beacon.say(f"待っています {self._mmss(took)}{info}")
+            time.sleep(min(gap, max(end - time.monotonic(), 0.05)))
+
+    @staticmethod
+    def _mmss(sec: float) -> str:
+        sec = int(sec)
+        return f"{sec // 60}:{sec % 60:02d}"
 
     # ---------------------------------------------------------------- そのほか
 
