@@ -568,13 +568,19 @@ class Session:
         return f"{rid} 「{info.title}」 {'本番' if live else '試し'}\n" + "\n".join(report)
 
     def _node(self, snap, step):
-        if snap is None:
-            raise ToolError("先に observe で部品を読んでください（ref の番号はその結果のものです）")
         try:
             num = int(step["ref"])
         except (TypeError, ValueError):
             raise ToolError(f"ref は部品の番号（整数）で指定してください: {step['ref']!r}")
-        node = snap.by_num.get(num)
+        node = snap.by_num.get(num) if snap else None
+        if node is None:
+            # 番号は窓をまたいで通し。別の窓（ダイアログなど）の部品なら、どの窓かを教える
+            for hwnd, other in self.snapshots.items():
+                if other is not snap and num in other.by_num and hwnd in self._ref_by_hwnd:
+                    raise ToolError(f"部品 {num} は別の窓 {self._ref_by_hwnd[hwnd]} のものです。window を確かめてください")
+        if snap is None:
+            raise ToolError("この窓の部品をまだ読んでいません。先に observe（tree=true）で読んでください"
+                            "（画像だけの observe では番号は付きません）")
         if node is None:
             raise ToolError(f"部品 {step['ref']} は最後の observe にありません。observe し直してください")
         return node
