@@ -80,6 +80,8 @@ Copy-Item (Join-Path $fullDir "tcl\tk8.6\license.terms") (Join-Path $stage "LICE
 $chk = & (Join-Path $rt "python.exe") -X utf8 -I -c "import sys, tkinter, comtypes; sys.path.insert(0, r'$stage'); import yubisaki.safety; r = tkinter.Tk(); r.destroy(); print('ok', sys.version.split()[0], tkinter.TkVersion, comtypes.__version__)"
 Write-Host "確かめ: $chk"
 if ($chk -notlike "ok*") { throw "同梱の Python で読み込めません" }
+# 確かめで書かれた分と、tkinter の写しに付いてきた分（作った機械のパスが入っている）を落とす
+Get-ChildItem $stage -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
 
 $zip = Join-Path $Out "$name.zip"
 if (Test-Path $zip) { Remove-Item $zip }
