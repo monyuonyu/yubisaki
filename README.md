@@ -43,7 +43,7 @@ Claude Code に、Windows の画面を操作させる道具です。頭は Claud
 
 ## 入れ方
 
-要るものは、Windows 11 と、ログイン済みの [Claude Code](https://claude.com/claude-code) です。Python は同梱しているので入れなくてかまいません。
+要るものは、Windows 11 と、ログイン済みの [Claude Code](https://claude.com/claude-code) です。Python は同梱しているので入れなくてかまいません。Claude Code は、Windows に入れたものでも、WSL の中に入れたものでも使えます。
 
 1. [最新のリリース](https://github.com/monyuonyu/yubisaki/releases/latest) から `yubisaki-<版>-windows-x64.zip` を落とし、展開します。
 2. 展開したフォルダで PowerShell を開き、次を実行します。
@@ -65,6 +65,12 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 配布の zip は `tools\build_dist.ps1` で作ります。
 
 小窓の右クリックで、モデル（Sonnet が既定・Opus・Haiku）を選べます。
+
+### WSL の Claude Code を使う
+
+- `install.ps1` は、WSL（既定のディストリビューション）の中の Claude Code も探して、MCP として登録します。
+- 小窓は、Windows の Claude Code を先に探し、無ければ WSL のものを使います。決めておきたいときは、`%LOCALAPPDATA%\yubisaki\settings.json` に `"claude": "wsl"`（または `"windows"`）を足します。
+- 青い仮想カーソルは、常駐の小窓が描きます。Claude Code から MCP で使うときも、小窓が動いていないと出ません。
 
 ### スマート アプリ コントロールについて
 

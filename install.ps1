@@ -14,6 +14,17 @@ function Stop-YubisakiApp($dst) {
     Remove-Item $state -ErrorAction SilentlyContinue
   }
 }
+# WSL の中の Claude Code（既定のディストリビューション）。無ければ $null
+function Find-WslClaude {
+  if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return $null }
+  $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+  try {
+    # 引用符が PowerShell 5.1 で壊れないよう、二重引用符を使わない
+    $p = & wsl.exe -e bash -lc 'command -v claude || ls ~/.local/bin/claude' 2>$null | Select-Object -Last 1
+    if ($LASTEXITCODE -eq 0 -and $p -like "/*" -and $p -notlike "/mnt/*") { return $p.Trim() }
+  } catch {} finally { $ErrorActionPreference = $eap }
+  return $null
+}
 $src = Join-Path $PSScriptRoot "yubisaki"
 $dst = Join-Path $env:LOCALAPPDATA "yubisaki"
 Write-Host "yubisaki を入れます: $dst"
@@ -73,7 +84,20 @@ if ($claude) {
   & claude mcp add -s user yubisaki -- $cmd @args_ 2>&1 | Out-Host
   $ErrorActionPreference = "Stop"
   Write-Host "Claude Code に登録しました（claude mcp list で確かめられます）" -ForegroundColor Green
-} else {
+}
+# WSL の中の Claude Code にも登録する（Windows の python.exe を、WSL から起動してもらう）
+$wclaude = Find-WslClaude
+if ($wclaude) {
+  $ErrorActionPreference = "Continue"
+  $wpy = & wsl.exe -e wslpath -a -u ($vpy -replace '\\', '/')
+  $wmain = (Join-Path $app "__main__.py") -replace '\\', '/'
+  $null = & wsl.exe -e $wclaude mcp remove yubisaki -s user 2>&1
+  & wsl.exe -e $wclaude mcp add -s user yubisaki -- $wpy -X utf8 -I $wmain 2>$null | Out-Host  # 2> は WSL の起動時の警告が混ざるので出さない
+  $added = $LASTEXITCODE -eq 0
+  $ErrorActionPreference = "Stop"
+  if ($added) { Write-Host "WSL の Claude Code に登録しました" -ForegroundColor Green } else { Write-Host "WSL の Claude Code に登録できませんでした" -ForegroundColor Yellow }
+}
+if (-not $claude -and -not $wclaude) {
   Write-Host "Claude Code が見つからないので、登録は手で: claude mcp add -s user yubisaki -- `"$cmd`" $($args_ -join ' ')"
 }
 # 常駐アプリ: ログインしたら起動する（スタートアップのショートカット）。いまも起動する

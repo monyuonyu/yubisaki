@@ -15,5 +15,9 @@ function Stop-YubisakiApp($dst) {
 Stop-YubisakiApp $dst
 Remove-Item (Join-Path ([Environment]::GetFolderPath("Startup")) "yubisaki.lnk") -ErrorAction SilentlyContinue
 if (Get-Command claude -ErrorAction SilentlyContinue) { & claude mcp remove yubisaki -s user }
+if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
+  $wclaude = & wsl.exe -e bash -lc 'command -v claude || ls ~/.local/bin/claude' 2>$null | Select-Object -Last 1
+  if ($LASTEXITCODE -eq 0 -and $wclaude -like "/*" -and $wclaude -notlike "/mnt/*") { & wsl.exe -e $wclaude.Trim() mcp remove yubisaki -s user }
+}
 foreach ($d in @("app", "venv", "runtime")) { $p = Join-Path $dst $d; if (Test-Path $p) { Remove-Item -Recurse -Force $p } }
 Write-Host "外しました（記録は $dst\log に残っています）"

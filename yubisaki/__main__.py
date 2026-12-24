@@ -10,4 +10,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from yubisaki.server import main  # noqa: E402
 
+if "--pidfile" in sys.argv[1:-1]:  # 小窓が止めるときに使う（WSL の Claude Code から起動されると、小窓の子孫にならない）
+    from yubisaki import winapi
+    with open(sys.argv[sys.argv.index("--pidfile") + 1], "w", encoding="ascii") as f:
+        f.write(f"{os.getpid()} {winapi.process_start_time(os.getpid())}")
+
 main()

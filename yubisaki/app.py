@@ -18,7 +18,6 @@ import datetime
 import json
 import os
 import queue
-import shutil
 import socket
 import subprocess
 import sys
@@ -28,7 +27,7 @@ import time
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from yubisaki import beacon, png  # noqa: E402
+from yubisaki import beacon, launcher, png  # noqa: E402
 from yubisaki import winapi as w  # noqa: E402
 
 HOME = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "yubisaki")
@@ -327,25 +326,9 @@ class BeaconListener(threading.Thread):
 
 # ---------------------------------------------------------------- Claude Code を動かす
 
-def find_claude() -> str | None:
-    p = shutil.which("claude")
-    if p:
-        return p
-    p = os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe")
-    return p if os.path.exists(p) else None
-
-
-def mcp_config() -> str:
-    """yubisaki だけを載せた MCP の設定（本人のほかの MCP は読ませない）。"""
+def mcp_python() -> str:
     py = os.path.join(os.path.dirname(sys.executable), "python.exe")
-    if not os.path.exists(py):
-        py = sys.executable
-    cfg = {"mcpServers": {"yubisaki": {"command": py, "args": ["-X", "utf8", "-I", os.path.join(PKG, "__main__.py")]}}}
-    os.makedirs(WORK, exist_ok=True)
-    p = os.path.join(HOME, "mcp.json")
-    with open(p, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
-    return p
+    return py if os.path.exists(py) else sys.executable
 
 
 def describe_tool(name: str, inp: dict) -> str:
@@ -390,6 +373,7 @@ class Runner:
     def __init__(self, q: queue.Queue):
         self.q = q
         self.proc: subprocess.Popen | None = None
+        self.claude: launcher.Claude | None = None  # 見つけたら覚えておく
         self.session_id: str | None = None
         self.stopping = False
         self.turn = False          # 頼みごとを処理している最中か
@@ -410,14 +394,15 @@ class Runner:
         with self.lock:
             if self.alive:
                 return None
-            claude = find_claude()
-            if not claude:
-                return "Claude Code が見つかりません。インストールして、ログインしてください。"
-            args = [claude, "-p", "--model", self.model, "--effort", self.effort,
+            if self.claude is None:
+                self.claude = launcher.find_claude(load_settings().get("claude", "auto"))
+            if not self.claude:
+                return "Claude Code が見つかりません（Windows と WSL を探しました）。インストールして、ログインしてください。"
+            args = ["-p", "--model", self.model, "--effort", self.effort,
                     "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                     # 指先は画面の操作だけ（2026-12-20 作者「指先の動きは全部 GUI ベース。CUI の速い部分は Claude Code 側」）。
                     # yubisaki の道具だけを許し、CLI やファイルの道具は外す（全部画面に出て、ご本人も手を出せる）
-                    "--permission-mode", "dontAsk", "--mcp-config", mcp_config(), "--strict-mcp-config",
+                    "--permission-mode", "dontAsk", "--mcp-config", "{mcp}", "--strict-mcp-config",
                     "--allowedTools", "mcp__yubisaki__*",
                     "--disallowedTools", *CLI_TOOLS,
                     # 文脈を少し軽くする（スキルの一覧・毎回変わる部分・Chrome の道具を入れない）
@@ -427,11 +412,16 @@ class Runner:
                 args += ["--resume", self.session_id]
             # yubisaki の道具を最初から見せる（道具探しの往復を1回減らす）
             # 長い待ち（expect で最長15分）の途中で道具の呼び出しが切れないようにする
-            env = dict(os.environ, ENABLE_TOOL_SEARCH="false", MCP_TOOL_TIMEOUT="960000")
-            self.proc = subprocess.Popen(args, cwd=WORK, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            env = {"ENABLE_TOOL_SEARCH": "false", "MCP_TOOL_TIMEOUT": "960000"}
+            try:
+                cmd, env = launcher.prepare(self.claude, args, mcp_python(), os.path.join(PKG, "__main__.py"),
+                                            HOME, WORK, env)
+            except OSError as e:
+                return f"Claude Code を起動できませんでした: {e}"
+            self.proc = subprocess.Popen(cmd, cwd=WORK, env=dict(os.environ, **env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
                                          creationflags=0x08000000 | 0x00000200)  # NO_WINDOW | NEW_PROCESS_GROUP
-            log("warm", self.proc.pid, self.model, "resume" if self.session_id else "new")
+            log("warm", self.proc.pid, self.claude.kind, self.model, "resume" if self.session_id else "new")
             threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
             return None
 
@@ -461,7 +451,7 @@ class Runner:
             try:
                 ev = json.loads(line)
             except ValueError:
-                if "Warning" not in line:
+                if "Warning" not in line and not line.startswith("wsl:"):  # wsl: は WSL の起動時の警告
                     self.q.put(("note", line[:200]))
                 continue
             t = ev.get("type")
@@ -502,11 +492,27 @@ class Runner:
             self.q.put(("end", code, self.stopping))
 
     def _kill(self) -> None:
-        if self.alive:
+        proc = self.proc  # 止めている間に _read が self.proc を None にするので、手元に持つ
+        if proc is not None and proc.poll() is None:
+            if self.claude and self.claude.kind == "wsl":
+                # WSL の先は taskkill の木に入らない。先に手（yubisaki）を止め、次に WSL の中の claude を止める
+                self._kill_hands()
+                launcher.stop_wsl(HOME)
             # 孫の yubisaki ごと止める（自分が起動した木だけ）
-            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True,
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
                            creationflags=0x08000000)
-            log("kill", self.proc.pid)
+            log("kill", proc.pid)
+
+    @staticmethod
+    def _kill_hands() -> None:
+        """控えた番号と起動時刻が合う yubisaki 本体だけを止める。"""
+        try:
+            with open(os.path.join(HOME, "mcp.pid"), encoding="ascii") as f:
+                pid, start = (int(x) for x in f.read().split())
+        except (OSError, ValueError):
+            return
+        if w.process_start_time(pid) == start:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=0x08000000)
 
     def stop(self) -> None:
         if self.turn:
