@@ -18,6 +18,8 @@ impl Uia {
     pub fn new() -> R<Uia> { let u = make(&CUIA8, &IUIA)?; let req = unsafe { let mut p = null_mut(); let h = com!(u.0, 20, fn(*mut P) -> Hr, &mut p); let r = need(h, p)?; for i in CACHED { ck(com!(r.0, 3, fn(i32) -> Hr, i))? } for i in [10000, 10002, 10015, 10010, 10005, 10004] { ck(com!(r.0, 4, fn(i32) -> Hr, i))? } ck(com!(r.0, 7, fn(i32) -> Hr, 7))?; let mut c = null_mut(); let h = com!(u.0, 18, fn(*mut P) -> Hr, &mut c); let c = need(h, c)?; ck(com!(r.0, 9, fn(P) -> Hr, c.0))?; r }; Ok(Uia { u, req }) }
     /// 窓の部品を全部読む
     pub fn read(&self, hwnd: isize, book: &mut Book) -> R<Snapshot> { init(); let root = unsafe { let mut p = null_mut(); let h = com!(self.u.0, 6, fn(isize, *mut P) -> Hr, hwnd, &mut p); let r = need(h, p)?; let mut p = null_mut(); let h = com!(r.0, 9, fn(P, *mut P) -> Hr, self.req.0, &mut p); need(h, p)? }; let mut s = Snapshot::default(); walk(root, 0, 0, false, book, &mut s); Ok(s) }
+    /// 窓そのものに焦点を移す
+    pub fn focus_on(&self, hwnd: isize) -> R<()> { init(); let mut p = null_mut(); let h = unsafe { com!(self.u.0, 6, fn(isize, *mut P) -> Hr, hwnd, &mut p) }; let e = need(h, p)?; ck(unsafe { com!(e.0, 3, fn() -> Hr) }) }
     /// 画面の点にある部品の名前と種類。座標で押す前に、何を押すのかを安全の判定に渡すため
     pub fn at(&self, x: i32, y: i32) -> (String, &'static str) { init(); #[repr(C)] struct Pt { x: i32, y: i32 } let mut p = null_mut(); let h = unsafe { com!(self.u.0, 7, fn(Pt, *mut P) -> Hr, Pt { x, y }, &mut p) }; match need(h, p) { Ok(e) => (now(&e, NAME).ok().and_then(|v| v.text()).map_or(String::new(), |s| clean(&s)), now(&e, TYPE).ok().and_then(|v| v.int()).and_then(kind).unwrap_or("")), Err(_) => Default::default() } }
     /// キーの焦点が、文字を入れられる部品にあるか。と、その説明。読めないときは止めない
@@ -32,6 +34,8 @@ fn walk(e: C, depth: usize, real: usize, under: bool, book: &mut Book, s: &mut S
     let show = shown(depth, kind, &name, !acts.is_empty()); let kids = if depth < MAX_DEPTH && real < 500 { let mut p = null_mut(); let h = unsafe { com!(e.0, 19, fn(*mut P) -> Hr, &mut p) }; got(h, p).ok().flatten() } else { None };
     if show { let num = book.number(&key); let (hwnd, class) = (int(HWND).unwrap_or(0) as u32 as isize, had(&e, CLASS).and_then(|v| v.text()).unwrap_or_default()); s.nodes.push(Node { num, key, kind, name, value, states: st, rect, depth, password, actions: acts, hwnd, class, el: Some(Arc::new(e)) }) }
     let Some(k) = kids else { return }; let mut n = 0; if unsafe { com!(k.0, 3, fn(*mut i32) -> Hr, &mut n) } < 0 { return } for i in 0..n { let mut p = null_mut(); let h = unsafe { com!(k.0, 4, fn(i32, *mut P) -> Hr, i, &mut p) }; if let Ok(c) = need(h, p) { walk(c, depth + (show || depth == 0) as usize, real + 1, password, book, s) } } }
+/// 欄のいまの値（パスワードの欄は読まない）
+pub fn value(n: &Node) -> Option<String> { if n.password { return None } init(); now(n.el.as_ref()?, VAL).ok()?.text() }
 /// 部品を動かす。戻りは補足（空なら、ふつうに済んだ）
 /// 押したボタンが「閉じるまで戻らない窓」を開くと、その窓が閉じるまで返事が来ない。そこで、自分の窓を持つボタンには押す伝言だけを置き、ほかは別の糸で動かして 5 秒で見切る
 pub fn act(n: &Node, what: &str, text: &str) -> Result<String, String> { #[link(name = "user32")] extern "system" { fn PostMessageW(h: isize, m: u32, w: usize, l: isize) -> i32; } if what == "invoke" && n.hwnd != 0 && n.class.to_lowercase().contains("button") { unsafe { PostMessageW(n.hwnd, 0xf5, 0, 0); } return Ok("（ボタンに押す伝言を置きました）".into()) } if what == "set_value" && n.password { return Err("パスワードの欄には入れません（ご本人が入れてください）".into()) }

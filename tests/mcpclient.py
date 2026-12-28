@@ -17,9 +17,11 @@ def check(name, ok, detail=""):
 
 
 class Client:
-    def __init__(self):
-        self.p = subprocess.Popen([sys.executable, "-X", "utf8", "-I", os.path.join(REPO, "yubisaki", "__main__.py")],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+    def __init__(self, rust=None):
+        # out/use_rust があれば、Rust 版（out/yubisaki.exe）を相手にする。同じ通しの試験で両方を確かめるため
+        rust = os.path.exists(os.path.join(REPO, "out", "use_rust")) if rust is None else rust
+        cmd = [os.path.join(REPO, "out", "yubisaki.exe")] if rust else [sys.executable, "-X", "utf8", "-I", os.path.join(REPO, "yubisaki", "__main__.py")]
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", creationflags=0x08000000)
         self.n = 0
 
     def rpc(self, method, params=None):

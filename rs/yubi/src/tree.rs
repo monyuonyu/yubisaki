@@ -18,7 +18,7 @@ pub fn shown(depth: usize, kind: &str, name: &str, acts: bool) -> bool { depth >
 pub fn clean(s: &str) -> String { let s = s.replace(['\r', '\n'], " "); cut(s.trim_matches(crate::re::space), 120).map_or_else(|| s.trim_matches(crate::re::space).into(), |c| format!("{c}…")) }
 fn cut(s: &str, n: usize) -> Option<&str> { s.char_indices().nth(n).map(|(i, _)| &s[..i]) }
 pub fn value(v: &str) -> String { let s = v.replace("\r\n", "⏎").replace(['\n', '\r'], "⏎"); match cut(&s, MAX_VALUE) { Some(c) => format!("{c}…（全 {} 字）", v.chars().count()), None => s } }
-#[derive(Default)] pub struct Snapshot { pub nodes: Vec<Node>, pub truncated: bool }
+#[derive(Default, Clone)] pub struct Snapshot { pub nodes: Vec<Node>, pub truncated: bool }
 /// 絞り方。bounds は、物理 px の四角を表示用の座標に直す関数（渡すと各行に @x,y 幅x高さ）
 #[derive(Default)] pub struct View<'a> { pub find: &'a str, pub under: Option<u32>, pub interactive: bool, pub bounds: Option<&'a dyn Fn([i32; 4]) -> [i32; 4]> }
 impl Snapshot {
