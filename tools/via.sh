@@ -1,5 +1,5 @@
 # Windows 機への通り道（relay_start.sh と wrun.sh が読み込む）
-# 宛先は YUBISAKI_WIN_HOST か、git に入れない tools/win/host に書く。「user@host」なら ssh、「tsh:名前」なら tsh（https://github.com/monyuonyu/tsunagu-tsh）
+# 宛先は YUBISAKI_WIN_HOST か、git に入れない tools/win/host に書く。「user@host」なら ssh、「tsh:名前」なら tsh（https://github.com/monyuonyu/tsunagu-shell）
 host=${YUBISAKI_WIN_HOST:-$(cat "$(dirname "${BASH_SOURCE[0]}")/win/host" 2>/dev/null || true)}
 [[ -n $host ]] || { echo "Windows 機の宛先を YUBISAKI_WIN_HOST か tools/win/host に書いてください" >&2; exit 2; }
 if [[ $host == tsh:* ]]; then
