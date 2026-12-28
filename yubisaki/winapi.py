@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.wintypes as wt
 import os
@@ -705,7 +706,9 @@ def _grab_screen_rect(left: int, top: int, w: int, h: int, tw: int, th: int) -> 
     try:
         old = gdi32.SelectObject(dc, bmp)
         gdi32.SetStretchBltMode(dc, 4)  # HALFTONE
-        if not gdi32.StretchBlt(dc, 0, 0, tw, th, screen, left, top, w, h, 0x00CC0020 | 0x40000000):
+        with hidden():
+            ok = gdi32.StretchBlt(dc, 0, 0, tw, th, screen, left, top, w, h, 0x00CC0020 | 0x40000000)
+        if not ok:
             raise RuntimeError("画面から切り出せませんでした")
         gdi32.SelectObject(dc, old)
         bi = BITMAPINFOHEADER(biSize=ctypes.sizeof(BITMAPINFOHEADER), biWidth=tw, biHeight=-th, biPlanes=1,
@@ -727,8 +730,11 @@ def virtual_screen_rect() -> tuple[int, int, int, int]:
             user32.GetSystemMetrics(78), user32.GetSystemMetrics(79))
 
 
+hidden = contextlib.nullcontext  # 画面を撮る間、カーソルと小窓を隠す（beacon が入れる）
+
+
 def capture_screen(max_edge: int = 1600) -> tuple[int, int, bytes, float, int, int]:
-    """画面全体（全部のモニタ）を撮る。撮影から外した窓（常駐アプリの小窓・カーソル）は写らない。
+    """画面全体（全部のモニタ）を撮る。常駐アプリの小窓・カーソルは、撮る間だけ隠すので写らない。
     返り値: 幅, 高さ, RGB の行, 縮めた倍率, 左, 上（画像の (0,0) が画面のどこか）。
     """
     left, top, w, h = virtual_screen_rect()
@@ -740,7 +746,9 @@ def capture_screen(max_edge: int = 1600) -> tuple[int, int, bytes, float, int, i
     try:
         old = gdi32.SelectObject(dc, bmp)
         gdi32.SetStretchBltMode(dc, 4)  # HALFTONE
-        if not gdi32.StretchBlt(dc, 0, 0, tw, th, screen, left, top, w, h, 0x00CC0020 | 0x40000000):  # SRCCOPY|CAPTUREBLT
+        with hidden():
+            ok = gdi32.StretchBlt(dc, 0, 0, tw, th, screen, left, top, w, h, 0x00CC0020 | 0x40000000)  # SRCCOPY|CAPTUREBLT
+        if not ok:
             raise RuntimeError("画面を撮れませんでした（画面がロックされているかもしれません）")
         gdi32.SelectObject(dc, old)
         bi = BITMAPINFOHEADER(biSize=ctypes.sizeof(BITMAPINFOHEADER), biWidth=tw, biHeight=-th, biPlanes=1,

@@ -107,6 +107,8 @@ user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.TrackPopupMenu.argtypes = [wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.LPVOID]
 user32.AppendMenuW.argtypes = [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR]
 user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
+user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+user32.SetWindowDisplayAffinity.argtypes = [wt.HWND, wt.DWORD]
 user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 user32.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
 user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
@@ -314,12 +316,32 @@ class BeaconListener(threading.Thread):
         self.q = q
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", beacon.PORT))
+        self.shy: list[int] = []  # 撮る間だけ隠す窓（カーソル・小窓）
+        self.back: threading.Timer | None = None
+
+    def _shy(self, on: bool) -> None:
+        if self.back:
+            self.back.cancel()
+            self.back = None
+        for h in list(self.shy):
+            user32.SetWindowDisplayAffinity(h, 0x11 if on else 0)  # WDA_EXCLUDEFROMCAPTURE
+        if on:
+            ctypes.windll.dwmapi.DwmFlush()  # 次の 1 枚から消えているように、描き直しを待つ
+            ctypes.windll.dwmapi.DwmFlush()
+            self.back = threading.Timer(1.5, self._shy, (False,))  # 撮る側が途中で落ちても、必ず戻す
+            self.back.daemon = True
+            self.back.start()
 
     def run(self) -> None:
         while True:
             try:
-                data, _ = self.sock.recvfrom(4096)
-                self.q.put(("cursor", json.loads(data.decode("utf-8"))))
+                data, who = self.sock.recvfrom(4096)
+                d = json.loads(data.decode("utf-8"))
+                if d.get("kind") == "shot":  # 画面を撮る間だけ隠す。待たせないよう、この糸で済ませて返事をする
+                    self._shy(bool(d.get("on")))
+                    self.sock.sendto(b"ok", who)
+                else:
+                    self.q.put(("cursor", d))
             except (OSError, ValueError):
                 time.sleep(0.1)
 
@@ -674,9 +696,8 @@ class App:
         self.panel = p
         p.update_idletasks()
         hwnd = self._panel_hwnd()
-        user32.SetWindowDisplayAffinity(hwnd, 0x11)  # 画面全体の撮影に写らない（WDA_EXCLUDEFROMCAPTURE）
-        if os.environ.get("YUBISAKI_SHOW_IN_CAPTURE"):  # 見た目の確かめ用
-            user32.SetWindowDisplayAffinity(hwnd, 0)
+        if not os.environ.get("YUBISAKI_SHOW_IN_CAPTURE"):  # 見た目の確かめ用
+            self.listener.shy.append(hwnd)
         self._round_corners(hwnd)
         self._add("note", "やってほしいことを日本語で書いて Enter を押してください。例: メモ帳に今日やることを3つ書いて")
         self._set_state("idle")
@@ -967,7 +988,8 @@ class App:
         ex = user32.GetWindowLongPtrW(hwnd, -20)
         # 重ねる・クリックを素通し・ツール窓（一覧に出さない）・前面を取らない
         user32.SetWindowLongPtrW(hwnd, -20, ex | 0x80000 | 0x20 | 0x80 | 0x08000000)
-        user32.SetWindowDisplayAffinity(hwnd, 0x11)  # 画面全体の撮影に写らない
+        self.listener.shy.append(hwnd)  # ふだんは撮影にも写す（遠隔操作で見ている人にも見えるように）
+        self.cursor_hwnd = hwnd
         self.cursor = c
 
     def _cursor_label(self, label: str) -> None:
@@ -995,8 +1017,22 @@ class App:
                 user32.GetCursorPos(ctypes.byref(pt))  # 本物のマウスの位置から出発する
                 start = (pt.x, pt.y)
             self._animate(start, target, 0)
-        if self.cursor.state() == "withdrawn" and self.cursor_pos:
+        elif self.cursor.state() == "withdrawn":  # 場所が来ていなくても、必ず出す（本物のマウスの所に）
+            if self.cursor_pos is None:
+                pt = wt.POINT()
+                user32.GetCursorPos(ctypes.byref(pt))
+                self.cursor_pos = (pt.x, pt.y)
+                self.cursor.geometry(f"+{pt.x - 2}+{pt.y - 2}")
             self.cursor.deiconify()
+        # あとから出た「最前面」の窓の下に隠れないように、毎回いちばん上へ（前面は取らない）
+        user32.SetWindowPos(self.cursor_hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+        self._cursor_rest()
+
+    def _cursor_rest(self) -> None:
+        """しばらく操作が無ければ消す。頼まれた仕事の途中は出したまま。"""
+        if self.cursor_hide_job:
+            self.root.after_cancel(self.cursor_hide_job)
+        self.cursor_hide_job = self.root.after(15000, self._cursor_rest if self.runner.busy else self.cursor.withdraw)
 
     def _animate(self, start, target, i, n=14) -> None:
         t = i / n

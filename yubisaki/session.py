@@ -357,8 +357,10 @@ class Session:
                     break
                 if pt:
                     beacon.point(pt[0], pt[1], label)
-                else:
-                    beacon.say(label)
+                else:  # 文字やキーは前面の窓へ
+                    fg = w.foreground()
+                    l, t, sw, sh = w.virtual_screen_rect()
+                    beacon.over(w.window_rect(fg) if fg else (l, t, l + sw, t + sh), label)
                 try:
                     self._steady()
                     if op == "type":
@@ -397,6 +399,7 @@ class Session:
         return f"画面全体 {'本番' if live else '試し'}\n" + "\n".join(report)
 
     def _live_precheck(self) -> None:
+        beacon.ensure()  # 動かすときは、必ずカーソルを見せる
         if self.guard.stopped:
             raise ToolError(f"停止中です（{self.guard.stop_reason}）。続けるには resume を呼んでください（ご本人の確認が出ます）")
         if not self.hooks_ok or not self.guard.alive():
@@ -633,7 +636,7 @@ class Session:
         if pt:
             beacon.point(pt[0], pt[1], label)
         else:
-            beacon.say(label)
+            beacon.over(info.rect, label)
 
     def _point(self, info, step, node) -> tuple[int, int]:
         if node is not None:
