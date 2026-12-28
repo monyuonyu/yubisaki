@@ -64,6 +64,15 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 配布の zip は `tools\build_dist.ps1` で作ります。
 
+### exe の版（まだリリースしていません）
+
+Rust で書き直した版です。Python も venv も要らず、入るのは `yubisaki.exe` と `yubisaki-app.exe` の 2 つ（合わせて約 4 MB、zip は約 1.7 MB）だけです。入れ方と外し方は同じで、`install.ps1` は、同じフォルダに `bin\yubisaki.exe` があれば exe の版を入れます。
+
+- 入れる前に、新しい exe が本当に動くかを確かめます。動かなければ、前の版はそのまま残ります。
+- 前の版に戻すときは `install.ps1 -Back` です。
+- **署名が無いので、スマート アプリ コントロールがオンの Windows では止められます。** その場合は Python の版を使ってください。
+- zip は Linux の `tools/build_dist_exe.sh` で作ります。段取りは [docs/03-rust.md](docs/03-rust.md) にあります。
+
 小窓の右クリックで、モデル（Sonnet が既定・Opus・Haiku）を選べます。
 
 ### WSL の Claude Code を使う
@@ -74,7 +83,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 ### スマート アプリ コントロールについて
 
-スマート アプリ コントロールがオンの Windows では、署名の無い exe や dll は止められます。yubisaki は、署名済みの Python 本体・標準の部品（tkinter と Tcl/Tk を含む）・Python だけで書かれた comtypes だけで動くので、止められません。配布の zip を作るときに、同梱の exe・dll が全部署名付きであることを確かめています。exe に固めないのはこのためです。
+スマート アプリ コントロールがオンの Windows では、署名の無い exe や dll は止められます。Python の版の yubisaki は、署名済みの Python 本体・標準の部品（tkinter と Tcl/Tk を含む）・Python だけで書かれた comtypes だけで動くので、止められません。配布の zip を作るときに、同梱の exe・dll が全部署名付きであることを確かめています。exe に固めないのはこのためです。上の「exe の版」には、この長所がありません。
 
 ## 道具（MCP）
 

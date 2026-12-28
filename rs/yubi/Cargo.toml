@@ -1,6 +1,6 @@
 [package]
 name = "yubi"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "指先の部品（安全の判定・部品の読み取り・印）。yubisaki と tsh の両方で使う。よその部品は使わない"
