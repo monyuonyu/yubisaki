@@ -1,0 +1,2 @@
+//! 指先の部品。画面のほかの部分（通信・窓）には関わらない。yubisaki（単体）と tsh（遠隔）の両方から使う
+pub mod re; pub mod safety;
