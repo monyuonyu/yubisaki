@@ -1,0 +1,17 @@
+Bash
+PowerShell
+Read
+Write
+Edit
+MultiEdit
+NotebookEdit
+Glob
+Grep
+WebFetch
+WebSearch
+Agent
+Task
+TodoWrite
+KillShell
+BashOutput
+Monitor
