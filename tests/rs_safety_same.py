@@ -22,7 +22,7 @@ def phrase():
 cases = [("S", op, t, "", t, "", False, c, "x.exe", t) for t in known for op in ("type", "click") for c in (False, True)]
 for _ in range(N):
     if random.random() < .1:
-        cases.append(("W", random.choice(exes), random.choice(sorted(S.TERMINAL_CLASSES) + ["TkTopLevel", "Chrome_WidgetWin_1", ""]), random.choice(["yubisaki", "yubisaki の確認", "メモ", ""]), random.choice([None, 4096, 8192, 12288]), random.choice([None, 8192, 12288])))
+        cases.append(("W", random.choice(exes), random.choice(sorted(S.TERMINAL_CLASSES) + ["TkTopLevel", "yubisaki-ask", "Chrome_WidgetWin_1", ""]), random.choice(["yubisaki", "yubisaki の確認", "メモ", ""]), random.choice([None, 4096, 8192, 12288]), random.choice([None, 8192, 12288])))
     else:
         cases.append(("S", random.choice(ops), phrase() if random.random() < .5 else "", random.choice(keys), phrase(), phrase(), random.random() < .05, random.random() < .3, random.choice(exes), phrase()))
 def mine(c):
