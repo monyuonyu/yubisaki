@@ -23,6 +23,7 @@ class Client:
         cmd = [os.path.join(REPO, "out", "yubisaki.exe")] if rust else [sys.executable, "-X", "utf8", "-I", os.path.join(REPO, "yubisaki", "__main__.py")]
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", creationflags=0x08000000)
         self.n = 0
+        if rust: print("（相手は Rust 版）")
 
     def rpc(self, method, params=None):
         self.n += 1
