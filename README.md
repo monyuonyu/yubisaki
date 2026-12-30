@@ -1,19 +1,36 @@
+**日本語** | [English](README.en.md) | [简体中文](README.zh-CN.md)
+
 # yubisaki（指先）
 
-Claude Code に、Windows の画面を操作させる道具です。頭は Claude Code（Pro・Max のサブスクリプションのまま使えます）で、yubisaki は「目と手」だけを受け持ちます。画面の画像や中身を、Claude 以外のサーバーへ送ることはありません。
+[Claude Code](https://claude.com/claude-code) に、Windows の画面を操作させる道具です。頭は Claude Code が、「目と手」は yubisaki が受け持ちます。
 
-使い方は2通りあります。
-
-1. **右下に常駐する小窓**：Ctrl+Alt+Y で開いて日本語で頼むと、裏で Claude Code が動き、画面を操作します。青い仮想カーソルが、今どこを触っているかを示します。
-2. **Claude Code から MCP で**：Claude Code に頼んだ作業のうち、画面でしかできない部分だけを yubisaki で行います。
-
-切り分けの考え方は次のとおりです。画面の要らない作業（調べもの・ファイル・コマンド）は Claude Code が速く行います。画面が要るときだけ指先を使います。指先（小窓）は画面の操作だけを行い、コマンドは使いません。作業が全部画面に出るので、何をしているかが見えて、途中で手も出せます。
+- **日本語で頼むだけ。** Ctrl+Alt+Y で小窓を開き、「電卓で 1234×5678 を計算して」のように書きます
+- **画像より文字。** 画面の部品を文字で読むので、速くて軽い。画像は、文字で足りないときだけ使います
+- **取り返しのつかないことは、先に聞く。** お金が動くとき、送信や投稿をするときは、許可されるまで押しません
+- **画面の中身は Claude だけへ。** 画像や文字を、Claude 以外のサーバーへ送ることはありません
+- **一緒に使える。** 作業中にマウスやキーボードを触っても止まりません。止めるときは Esc を 2 回
+- **今のプランのまま使える。** Claude Code（Pro・Max）のログインで動き、Python も同梱しています
+- **止められない作り。** 動かす exe と dll は全部署名付きなので、スマート アプリ コントロールがオンでも使えます
 
 ```
 あなた「電卓で 1234×5678 を計算して、答えを教えて。終わったら電卓を閉じて」
 指先  → open_app 電卓（開いた窓の部品も一緒に返る）→ act（キーをまとめて打つ）→ close_app
        約 7 秒・3 往復（Sonnet 5.5）
 ```
+
+**→ [ダウンロード](https://github.com/monyuonyu/yubisaki/releases/latest)（Windows 11）**　入れ方は[下](#入れ方)に。
+
+Lets Claude Code operate the Windows screen: it reads windows as text rather than pictures, asks before anything that
+can't be undone, and works from a small window or over MCP. Its messages are in Japanese. → [English](README.en.md)
+
+Anthropic・Microsoft とは関係のない、非公式の道具です。
+
+## 使い方は 2 通り
+
+1. **右下に常駐する小窓**：Ctrl+Alt+Y で開いて頼むと、裏で Claude Code が動き、画面を操作します。青い仮想カーソルが、今どこを触っているかを示します。
+2. **Claude Code から MCP で**：頼んだ作業のうち、画面でしかできない部分だけを yubisaki で行います。
+
+画面の要らない作業（調べもの・ファイル・コマンド）は Claude Code が速く行います。画面が要るときだけ指先を使います。小窓は画面の操作だけを行い、コマンドは使いません。何をしているかが全部見えて、途中で手も出せます。
 
 ## 特長
 
